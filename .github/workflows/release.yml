@@ -54,13 +54,30 @@ jobs:
           (cd build && QT_QPA_PLATFORM=offscreen ctest --output-on-failure)
           sudo tests/integration.sh build/servipanel
 
-      - name: Armar el paquete
+      - name: Armar los paquetes (código, y código + programa compilado)
         env:
           VERSION: ${{ steps.check.outputs.version }}
         run: |
-          mkdir -p dist
+          set -euo pipefail
+          mkdir -p dist stage
           git archive --format=tar.gz --prefix="servipanel-$VERSION/" -o "dist/servipanel-$VERSION.tar.gz" "$GITHUB_SHA"
+          git archive --format=tar --prefix="servipanel-$VERSION/" "$GITHUB_SHA" | tar -x -C stage
+          install -Dm755 build/servipanel "stage/servipanel-$VERSION/bin/servipanel"
+          strip "stage/servipanel-$VERSION/bin/servipanel"
+          tar -C stage -czf "dist/servipanel-$VERSION-x86_64.tar.gz" "servipanel-$VERSION"
           cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+
+      - name: Probar el paquete con el programa compilado (install.sh sin compilar)
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          tar -xzf "dist/servipanel-$VERSION-x86_64.tar.gz" -C "$tmp"
+          bash "$tmp/servipanel-$VERSION/install.sh" | tee /tmp/install.log
+          grep -q "ya compilado" /tmp/install.log
+          test "$(~/.local/bin/servipanel --version)" = "ServiPanel $VERSION"
+          bash "$tmp/servipanel-$VERSION/uninstall.sh"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -110,14 +127,19 @@ jobs:
           {
             echo; echo "---"; echo
             echo "## Instalar / Install"; echo
+            echo "| Archivo / File | |"
+            echo "|---|---|"
+            echo "| \`servipanel-$VERSION-x86_64.tar.gz\` | Código + programa ya compilado: instala en segundos (Arch/CachyOS, Fedora 40+, Ubuntu 24.04+). En otras distros, \`install.sh\` lo compila. · Source + prebuilt binary. |"
+            echo "| \`servipanel-$VERSION.tar.gz\` | Solo código: \`install.sh\` compila (menos de un minuto). · Source only. |"
+            echo
             echo '```bash'
-            echo "tar xzf servipanel-$VERSION.tar.gz && cd servipanel-$VERSION && bash install.sh"
+            echo "tar xzf servipanel-$VERSION-x86_64.tar.gz && cd servipanel-$VERSION && bash install.sh"
             echo '```'
             echo; echo "## Verificar / Verify"; echo
             echo "Armado por GitHub Actions desde el commit [\`${GITHUB_SHA:0:7}\`](https://github.com/$REPO/commit/$GITHUB_SHA) de \`$BRANCH\` ([ver la ejecución](https://github.com/$REPO/actions/runs/$GITHUB_RUN_ID))."
             echo; echo '```bash'
             echo "sha256sum -c SHA256SUMS"
-            echo "gh attestation verify servipanel-$VERSION.tar.gz --repo $REPO"
+            echo "gh attestation verify servipanel-$VERSION-x86_64.tar.gz --repo $REPO"
             echo '```'; echo; echo '```'; cat dist/SHA256SUMS; echo '```'
           } >> "$notes"
           cat "$notes"

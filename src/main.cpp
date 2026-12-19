@@ -2,6 +2,7 @@
 // https://github.com/Mbejutactico/servipanel-linux
 #include "backend.h"
 #include "cli.h"
+#include "i18n.h"
 #include "icons.h"
 #include "mainwindow.h"
 #include <QApplication>
@@ -28,7 +29,7 @@ int main(int argc, char *argv[])
     }
     for (const QString &a : std::as_const(args)) {
         if (a != QLatin1String("--tray")) {
-            std::fprintf(stderr, "Opción desconocida: %s\n\n", qPrintable(a));
+            std::fprintf(stderr, "%s\n\n", qPrintable(T("Opción desconocida: %1").arg(a)));
             printHelp();
             return 2;
         }

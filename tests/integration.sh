@@ -18,9 +18,11 @@ expect() {   # expect "nombre" código_esperado patrón -- comando...
 }
 
 CFG="$(mktemp -d)"
+export SERVIPANEL_LANG=es          # las comprobaciones buscan los textos en español
 export XDG_CONFIG_HOME="$CFG"
 mkdir -p "$CFG/servipanel"
-printf '[General]\nextra=servipanel-demo.service|18080, servipanel-falla.service|\n' > "$CFG/servipanel/servipanel.conf"
+printf '[General]\nextra=servipanel-demo.service|18080, servipanel-falla.service|\ngroups=Prueba|servipanel-demo.service\n' \
+  > "$CFG/servipanel/servipanel.conf"
 chmod -R a+rX "$CFG"
 
 cleanup() {
@@ -62,6 +64,14 @@ expect "restart"                                       0 'reiniciado'           
 expect "logs muestra el registro del servicio"         0 'servipanel-demo|http.server|Started|Iniciado' -- "$BIN" logs servipanel-demo
 expect "stop detiene el servicio"                      0 'detenido'                       -- "$BIN" stop servipanel-demo
 systemctl is-active --quiet servipanel-demo.service && fail "systemctl dice que sigue activo" || ok "systemctl confirma que se detuvo"
+expect "grupo: start inicia sus servicios"               0 'iniciado'                     -- "$BIN" group start prueba
+expect "grupo: stop los detiene"                         0 'detenido'                     -- "$BIN" group stop Prueba
+python3 -m http.server 18080 --bind 127.0.0.1 >/dev/null 2>&1 & OCUPA=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -qi ':46A0 .* 0A' /proc/net/tcp && break; sleep 0.3; done
+expect "puerto ocupado: avisa quién lo usa y no inicia"  1 'ya lo usa «python3»'          -- "$BIN" start servipanel-demo
+expect "--forzar lo intenta igual (y falla por el puerto)" 1 'no pudo iniciar'            -- "$BIN" start servipanel-demo --forzar
+kill "$OCUPA"; wait "$OCUPA" 2>/dev/null
+systemctl reset-failed servipanel-demo.service >/dev/null 2>&1
 expect "un servicio que falla: start avisa y sale con 1" 1 'no pudo iniciar'              -- "$BIN" start servipanel-falla
 expect "status del que falló: FALLÓ, código 3"          3 'FALLÓ.*Motivo'                 -- "$BIN" status servipanel-falla
 expect "servicio inexistente"                           1 'No encontré'                   -- "$BIN" start no-existe
@@ -70,7 +80,7 @@ expect "acción desconocida → ayuda"                     2 'Opción desconocid
 # Sin root y sin regla de polkit, systemd no debe dejar iniciar el servicio (y el mensaje debe entenderse)
 if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
   expect "usuario sin permiso: se niega con un mensaje claro" 1 'autoriz' -- \
-    sudo -u "$SUDO_USER" env XDG_CONFIG_HOME="$CFG" "$BIN" start servipanel-demo
+    sudo -u "$SUDO_USER" env XDG_CONFIG_HOME="$CFG" SERVIPANEL_LANG=es "$BIN" start servipanel-demo
   systemctl is-active --quiet servipanel-demo.service && fail "¡se inició sin permiso!" || ok "sigue detenido"
 fi
 

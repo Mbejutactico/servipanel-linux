@@ -2,7 +2,9 @@
 
 ## Sistemas
 
-Necesita **systemd** y **Qt 6.4 o más nuevo**. Probado en el CI con Ubuntu 24.04 (Qt 6.4) y Arch Linux (Qt actual). Funciona en Wayland y X11.
+Necesita **systemd** y **Qt 6.4 o más nuevo**. Probado en el CI con Ubuntu 24.04 (Qt 6.4) y Arch Linux (Qt actual), y en CachyOS con KDE Plasma. Funciona en Wayland y X11.
+
+El **programa ya compilado** del release se arma en Ubuntu 24.04 (glibc 2.39, Qt 6.4): funciona en Arch/CachyOS, Fedora 40+, Ubuntu 24.04+ y Debian 13+. En sistemas más viejos, `install.sh` lo compila solo.
 
 ## Servicios del catálogo
 
@@ -24,9 +26,28 @@ Si tu servicio usa otro nombre u otro puerto, agrégalo con **＋ Agregar servic
 
 **Tomcat descargado de tomcat.apache.org** (no instalado con la distro) no tiene unidad de systemd: para ese caso está [Tomcat Control](https://github.com/Mbejutactico/tomcat-gui-linux).
 
-## Notas
+## Puertos reales
 
-- **Puertos:** se muestran los puertos por defecto con ✓ si hay algo escuchando. Si cambiaste el puerto en la configuración del servicio, agrégalo como servicio propio con su puerto.
+ServiPanel lee el puerto de la configuración de cada servicio. Si no puede leerla, usa el de fábrica. Pasando el mouse sobre el puerto, dice de qué archivo salió.
+
+| Servicio | Archivos que lee |
+|---|---|
+| MariaDB / MySQL | `/etc/my.cnf`, `/etc/my.cnf.d/*.cnf`, `/etc/mysql/my.cnf`, `/etc/mysql/mariadb.cnf`, `/etc/mysql/conf.d/*.cnf`, `/etc/mysql/mariadb.conf.d/*.cnf` (`port=` en `[mysqld]`, `[mariadb]`, `[server]`…; vale el último) |
+| PostgreSQL | `/var/lib/postgres/data/postgresql.conf` (Arch; normalmente solo lo puede leer el usuario `postgres`), `/var/lib/pgsql/data/…`, `/etc/postgresql/*/main/postgresql.conf` |
+| Apache | `/etc/httpd/conf/httpd.conf`, `/etc/httpd/conf.d/*.conf`, `/etc/apache2/ports.conf` (`Listen`) |
+| Nginx | `/etc/nginx/nginx.conf`, `conf.d/*.conf`, `sites-enabled/*`, `http.d/*.conf` (`listen`) |
+| Tomcat | `/etc/tomcat{11,10,9,}/server.xml` (conector HTTP, sin AJP ni comentarios) |
+| Redis / Valkey | `/etc/valkey/valkey.conf`, `/etc/redis/redis.conf`, `/etc/redis.conf` |
+| MongoDB | `/etc/mongodb.conf`, `/etc/mongod.conf` (`net: port:`) |
+
+## Preparar bases de datos
+
+En Arch/CachyOS, MariaDB y PostgreSQL recién instalados no inician hasta que se crean sus datos. **Preparar** (o `servipanel prepare`) ejecuta con `pkexec` lo que indica la guía de Arch. Antes comprueba si ya existen; si existen, no toca nada.
+
+- MariaDB: `mariadb-install-db --user=mysql --basedir=/usr --datadir=/var/lib/mysql` (si no existe `/var/lib/mysql/mysql`).
+- PostgreSQL: `initdb` en `/var/lib/postgres/data` como usuario `postgres` (si no existe `PG_VERSION`). En Fedora usa `postgresql-setup --initdb`. En Debian/Ubuntu el paquete ya lo hace, así que no se toca.
+
+## Notas
 - **Memoria y CPU** son del servicio completo (todos sus procesos, por cgroup), no solo del proceso principal. Si systemd no mide la CPU de ese servicio (`CPUAccounting`), se muestra «—».
 - **Registro:** para ver el registro completo de servicios del sistema, tu usuario debe estar en `systemd-journal` (o `wheel`/`adm`, según la distro).
 - **Sin contraseña:** necesita polkit con reglas JavaScript (`/etc/polkit-1/rules.d`), que está en todas las distros actuales.

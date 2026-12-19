@@ -1,4 +1,6 @@
 #include "backend.h"
+#include "i18n.h"
+#include "sysinfo.h"
 #include <QDateTime>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
@@ -24,6 +26,24 @@ Backend *Backend::create(QObject *parent)
     return new SystemdBackend(parent);
 }
 
+QSet<int> Backend::listeningPorts() { return SysInfo::listeningPorts(); }
+QString Backend::portOwner(int port) { return SysInfo::portOwner(port); }
+
+QSet<int> DemoBackend::listeningPorts()
+{
+    QSet<int> ports = busy;
+    static const QHash<QString, QList<int>> defaults = {
+        {"mariadb.service", {3306}}, {"postgresql.service", {5432}}, {"httpd.service", {80, 443}},
+        {"tomcat10.service", {8080}}, {"valkey.service", {6379}}};
+    for (auto it = m_units.cbegin(); it != m_units.cend(); ++it)
+        if (it->running())
+            for (int p : defaults.value(it.key()))
+                ports.insert(p);
+    return ports;
+}
+
+QString DemoBackend::portOwner(int port) { return busy.contains(port) ? QStringLiteral("otro-programa") : QString(); }
+
 bool Backend::validVerb(const QString &verb)
 {
     static const QStringList verbs = {"start", "stop", "restart", "enable", "disable"};
@@ -33,7 +53,7 @@ bool Backend::validVerb(const QString &verb)
 QString Backend::actAndWait(const QString &unit, const QString &verb, int timeoutMs)
 {
     QEventLoop loop;
-    QString error = QStringLiteral("No hubo respuesta de systemd.");
+    QString error = T("No hubo respuesta de systemd.");
     auto conn = connect(this, &Backend::actionFinished, &loop,
                         [&](const QString &u, const QString &v, bool ok, const QString &err) {
                             if (u != unit || v != verb)
@@ -54,11 +74,11 @@ bool SystemdBackend::available(QString *why)
 {
     auto bus = QDBusConnection::systemBus();
     if (!bus.isConnected()) {
-        if (why) *why = QStringLiteral("No hay conexión con el bus del sistema (D-Bus).");
+        if (why) *why = T("No hay conexión con el bus del sistema (D-Bus).");
         return false;
     }
     if (!bus.interface()->isServiceRegistered(SD)) {
-        if (why) *why = QStringLiteral("Este sistema no usa systemd.");
+        if (why) *why = T("Este sistema no usa systemd.");
         return false;
     }
     return true;
@@ -188,18 +208,18 @@ QString SystemdBackend::friendlyError(const QString &name, const QString &messag
 {
     if (name.endsWith(QLatin1String("AccessDenied")) || name.endsWith(QLatin1String("InteractiveAuthorizationRequired"))
         || message.contains(QLatin1String("authoriz"), Qt::CaseInsensitive))
-        return QStringLiteral("No se autorizó la acción (contraseña cancelada o sin permiso).");
+        return T("No se autorizó la acción (contraseña cancelada o sin permiso).");
     if (name.endsWith(QLatin1String("NoSuchUnit")))
-        return QStringLiteral("El servicio no está instalado.");
+        return T("El servicio no está instalado.");
     if (name.endsWith(QLatin1String("NoReply")) || name.endsWith(QLatin1String("Timeout")))
-        return QStringLiteral("systemd no respondió a tiempo.");
+        return T("systemd no respondió a tiempo.");
     return message.isEmpty() ? name : message;
 }
 
 void SystemdBackend::act(const QString &unit, const QString &verb)
 {
     if (!validVerb(verb)) {
-        QTimer::singleShot(0, this, [=] { Q_EMIT actionFinished(unit, verb, false, QStringLiteral("Acción desconocida.")); });
+        QTimer::singleShot(0, this, [=] { Q_EMIT actionFinished(unit, verb, false, T("Acción desconocida.")); });
         return;
     }
     QDBusMessage m;
@@ -300,7 +320,7 @@ void DemoBackend::act(const QString &unit, const QString &verb)
 {
     if (!m_units.contains(unit) || !validVerb(verb)) {
         QTimer::singleShot(0, this, [=] {
-            Q_EMIT actionFinished(unit, verb, false, QStringLiteral("El servicio no está instalado."));
+            Q_EMIT actionFinished(unit, verb, false, T("El servicio no está instalado."));
         });
         return;
     }

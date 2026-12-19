@@ -1,4 +1,5 @@
 #include "catalog.h"
+#include "i18n.h"
 #include <QRegularExpression>
 
 namespace Catalog {
@@ -6,25 +7,25 @@ namespace Catalog {
 const QList<ServiceSpec> &known()
 {
     static const QList<ServiceSpec> list = {
-        {"mariadb", "MariaDB / MySQL", "Base de datos",
+        {"mariadb", "MariaDB / MySQL", T("Base de datos"),
          {"mariadb.service", "mysqld.service", "mysql.service"}, {3306}, "", {"/etc/my.cnf.d", "/etc/mysql"}},
-        {"postgresql", "PostgreSQL", "Base de datos",
+        {"postgresql", "PostgreSQL", T("Base de datos"),
          {"postgresql.service"}, {5432}, "", {"/var/lib/postgres/data", "/etc/postgresql"}},
-        {"apache", "Apache", "Servidor web",
+        {"apache", "Apache", T("Servidor web"),
          {"httpd.service", "apache2.service"}, {80, 443}, "http", {"/etc/httpd", "/etc/apache2"}},
-        {"nginx", "Nginx", "Servidor web",
+        {"nginx", "Nginx", T("Servidor web"),
          {"nginx.service"}, {80, 443}, "http", {"/etc/nginx"}},
-        {"php-fpm", "PHP-FPM", "Intérprete PHP",
+        {"php-fpm", "PHP-FPM", T("Intérprete PHP"),
          {"php-fpm.service", "php8.4-fpm.service", "php8.3-fpm.service", "php8.2-fpm.service",
           "php8.1-fpm.service", "php-fpm8.service"}, {}, "", {"/etc/php"}},
-        {"tomcat", "Apache Tomcat", "Servidor Java",
+        {"tomcat", "Apache Tomcat", T("Servidor Java"),
          {"tomcat11.service", "tomcat10.service", "tomcat9.service", "tomcat.service"}, {8080}, "http",
          {"/etc/tomcat11", "/etc/tomcat10", "/etc/tomcat9", "/etc/tomcat"}},
-        {"redis", "Redis / Valkey", "Base de datos en memoria",
+        {"redis", "Redis / Valkey", T("Base de datos en memoria"),
          {"valkey.service", "redis.service", "redis-server.service"}, {6379}, "", {"/etc/valkey", "/etc/redis"}},
-        {"mongodb", "MongoDB", "Base de datos",
+        {"mongodb", "MongoDB", T("Base de datos"),
          {"mongodb.service", "mongod.service"}, {27017}, "", {"/etc"}},
-        {"docker", "Docker", "Contenedores",
+        {"docker", "Docker", T("Contenedores"),
          {"docker.service"}, {}, "", {"/etc/docker"}},
     };
     return list;
@@ -49,7 +50,7 @@ ServiceSpec custom(const QString &unit, const QList<int> &ports)
 {
     QString base = unit;
     base.chop(int(qstrlen(".service")));
-    return {QStringLiteral("custom:") + unit, base, QStringLiteral("Agregado por ti"), {unit}, ports, "", {}};
+    return {QStringLiteral("custom:") + unit, base, T("Agregado por ti"), {unit}, ports, "", {}};
 }
 
 } // namespace Catalog

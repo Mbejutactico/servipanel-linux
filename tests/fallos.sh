@@ -25,7 +25,7 @@ start_bus() {
   for _ in $(seq 20); do grep -q listo "$TMP/mock.log" && return 0; sleep 0.25; done
   echo "No arrancó el systemd falso:"; cat "$TMP/mock.log"; exit 2
 }
-export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$TMP/bus" XDG_CONFIG_HOME="$TMP/cfg" QT_QPA_PLATFORM=offscreen
+export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$TMP/bus" XDG_CONFIG_HOME="$TMP/cfg" QT_QPA_PLATFORM=offscreen SERVIPANEL_LANG=es
 mkdir -p "$TMP/cfg/servipanel"
 printf '[General]\nextra=falla.service|, denied.service|, lento.service|, lento2.service|, lento3.service|\n' \
   > "$TMP/cfg/servipanel/servipanel.conf"

@@ -1,4 +1,5 @@
 #include "logdialog.h"
+#include "i18n.h"
 #include <QApplication>
 #include <QClipboard>
 #include <QFontDatabase>
@@ -14,22 +15,22 @@
 LogDialog::LogDialog(const QString &title, const QString &unit, QWidget *parent) : QDialog(parent), m_unit(unit)
 {
     setAttribute(Qt::WA_DeleteOnClose);            // al cerrarla deja de leer
-    setWindowTitle(QStringLiteral("Registro de %1 — ServiPanel").arg(title));
+    setWindowTitle(T("Registro de %1 — ServiPanel").arg(title));
     resize(920, 560);
     auto *v = new QVBoxLayout(this);
     m_text = new QPlainTextEdit;
     m_text->setReadOnly(true);
     m_text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     m_text->setLineWrapMode(QPlainTextEdit::NoWrap);
-    m_text->setAccessibleName(QStringLiteral("Registro de %1").arg(title));
+    m_text->setAccessibleName(T("Registro de %1").arg(title));
     v->addWidget(m_text);
     auto *row = new QHBoxLayout;
-    m_note = new QLabel(QStringLiteral("Se actualiza solo cada 2 segundos."));
+    m_note = new QLabel(T("Se actualiza solo cada 2 segundos."));
     m_note->setWordWrap(true);
     row->addWidget(m_note, 1);
-    auto *copy = new QPushButton(QStringLiteral("Copiar"));
+    auto *copy = new QPushButton(T("Copiar"));
     connect(copy, &QPushButton::clicked, this, [this] { QApplication::clipboard()->setText(m_text->toPlainText()); });
-    auto *close = new QPushButton(QStringLiteral("Cerrar"));
+    auto *close = new QPushButton(T("Cerrar"));
     connect(close, &QPushButton::clicked, this, &QDialog::close);
     row->addWidget(copy);
     row->addWidget(close);
@@ -56,10 +57,9 @@ void LogDialog::refresh()
                          || errText.contains(QLatin1String("not seeing messages"))
                          || outText.contains(QLatin1String("No journal files were opened"));
         if (noPerm)
-            m_note->setText(QStringLiteral("Puede que falten líneas: tu usuario no puede leer todo el registro del sistema. "
-                                           "Agrégalo al grupo systemd-journal (o wheel) y vuelve a iniciar sesión."));
+            m_note->setText(T("Puede que falten líneas: tu usuario no puede leer todo el registro del sistema. Agrégalo al grupo systemd-journal (o wheel) y vuelve a iniciar sesión."));
         if (content.isEmpty())
-            content = QStringLiteral("(Todavía no hay registros de %1)").arg(m_unit);
+            content = T("(Todavía no hay registros de %1)").arg(m_unit);
         if (content == m_text->toPlainText())
             return;
         QScrollBar *bar = m_text->verticalScrollBar();
@@ -71,7 +71,7 @@ void LogDialog::refresh()
     connect(m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
         if (e != QProcess::FailedToStart)
             return;
-        m_text->setPlainText(QStringLiteral("No encontré journalctl."));
+        m_text->setPlainText(T("No encontré journalctl."));
         m_proc->deleteLater();
         m_proc = nullptr;
         m_timer->stop();

@@ -2,3 +2,4 @@ build/
 /build-*/
 *.user
 CMakeLists.txt.user
+/bin/

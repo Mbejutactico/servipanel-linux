@@ -22,9 +22,12 @@ cmake --build build -j
 | `src/catalog.*` | Servicios conocidos: nombres de unidad por distro, puertos, carpetas de configuración |
 | `src/backend.*` | systemd por D-Bus (estado, iniciar/detener, inicio al encender) y una simulación para pruebas |
 | `src/services.*` | Qué servicios hay en esta PC (catálogo + agregados a mano) |
-| `src/sysinfo.*` | Puertos que escuchan (`/proc/net/tcp`), CPU, textos |
+| `src/sysinfo.*` | Puertos que escuchan (`/proc/net/tcp`), qué programa usa un puerto, CPU, textos |
+| `src/portconfig.*` | Puertos reales leídos de la configuración de cada servicio |
+| `src/i18n.*` | Traducción al inglés: los textos se escriben en español con `T("…")` y la prueba `traducciones` verifica que todos tengan traducción |
 | `src/polkitrule.*` | Regla «sin contraseña» y su validación |
 | `src/mainwindow.*`, `switch.*`, `logdialog.*`, `icons.*` | Interfaz |
+| `src/dbtools.*` | Preparar bases de datos, consola, phpMyAdmin/Adminer |
 | `src/cli.*` | Modo terminal |
 
 ## Pruebas
@@ -40,6 +43,7 @@ shellcheck -S warning install.sh uninstall.sh tests/*.sh
 Variables útiles:
 - `SERVIPANEL_DEMO=1`: usa servicios simulados (no toca systemd).
 - `SERVIPANEL_SNAPSHOT=archivo.png`: guarda la ventana como imagen y sale.
+- `SERVIPANEL_LANG=es|en`: idioma, sin importar el ajuste.
 
 GitHub Actions ejecuta todo esto en cada cambio (`.github/workflows/ci.yml`): Ubuntu 24.04 (Qt 6.4, la mínima, con systemd real) y Arch Linux (Qt y GCC recientes), con las advertencias tratadas como errores.
 

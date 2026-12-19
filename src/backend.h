@@ -49,6 +49,10 @@ public:
     QString actAndWait(const QString &unit, const QString &verb, int timeoutMs = 120000);
 
     static bool validVerb(const QString &verb);
+    // Puertos que están escuchando y qué programa usa uno. En la simulación son inventados, para que
+    // las pruebas no dependan de lo que corre en la PC donde se ejecutan.
+    virtual QSet<int> listeningPorts();
+    virtual QString portOwner(int port);
 
 Q_SIGNALS:
     void actionFinished(const QString &unit, const QString &verb, bool ok, const QString &error);
@@ -86,6 +90,9 @@ public:
     void refresh(const QString &unit) override;
     void act(const QString &unit, const QString &verb) override;
     void setState(const QString &unit, const QString &active);   // para pruebas
+    QSet<int> listeningPorts() override;
+    QString portOwner(int port) override;
+    QSet<int> busy;            // puertos "ocupados por otro programa" (para pruebas)
 private:
     QHash<QString, ServiceState> m_units;
     qint64 m_startNs = 0;

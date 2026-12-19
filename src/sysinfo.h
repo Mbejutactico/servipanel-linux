@@ -14,6 +14,10 @@ double cpuPercent(quint64 nsecBefore, quint64 nsecNow, double seconds, int ncpu)
 QString humanBytes(quint64 bytes);
 // Tiempo en texto: "5 s", "3 min", "2 h 5 min", "1 d 3 h"
 QString humanDuration(qint64 seconds);
+// Programa que escucha en un puerto, si se puede saber (solo se ven los procesos propios). Vacío si no.
+QString portOwner(int port);
+// Inodo del socket que escucha en un puerto, a partir del texto de /proc/net/tcp (0 si no hay)
+quint64 parseListenInode(const QString &procNetTcp, int port);
 // Memoria residente de un proceso (bytes) a partir de /proc/PID/status; 0 si no se puede
 quint64 processRss(uint pid);
 }

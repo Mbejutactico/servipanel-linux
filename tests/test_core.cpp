@@ -1,9 +1,14 @@
 // Pruebas del núcleo de ServiPanel (sin pantalla ni systemd).
 #include "backend.h"
 #include "catalog.h"
+#include "i18n.h"
 #include "polkitrule.h"
+#include "portconfig.h"
 #include "sysinfo.h"
 #include <QSignalSpy>
+#include <QDir>
+#include <QRegularExpression>
+#include <QTemporaryDir>
 #include <QtTest>
 
 class TestCore : public QObject {
@@ -22,6 +27,8 @@ private Q_SLOTS:
             "   0: 00000000000000000000000000000000:1F90 00000000000000000000000000000000:0000 0A 0 0 0 0 0\n");
         QCOMPARE(SysInfo::parseListeningPorts(tcp6), (QSet<int>{8080}));
         QVERIFY(SysInfo::parseListeningPorts(QStringLiteral("basura\n\n 0: x y 0A")).isEmpty());
+        QCOMPARE(SysInfo::parseListenInode(tcp, 3306), 2312ULL);
+        QCOMPARE(SysInfo::parseListenInode(tcp, 40000), 0ULL);       // 0x9C40 no está en LISTEN
     }
 
     void cpu()
@@ -72,6 +79,89 @@ private Q_SLOTS:
         const ServiceSpec c = Catalog::custom(QStringLiteral("mi-api.service"), {3000});
         QCOMPARE(c.name, QStringLiteral("mi-api"));
         QCOMPARE(c.ports, QList<int>{3000});
+    }
+
+
+    void puertosDeConfiguracion()
+    {
+        using namespace PortConfig;
+        QCOMPARE(parseMyCnf(QStringLiteral("[client]\nport=1111\n[mysqld]\n# port=9\nport = 3307\n[mariadb]\nport=3308 # comentario\n")),
+                 QList<int>{3308});
+        QVERIFY(parseMyCnf(QStringLiteral("[client]\nport=1111\n")).isEmpty());
+        QCOMPARE(parsePostgres(QStringLiteral("#port = 5432\nport = 5433\t\t# (change requires restart)\n")), QList<int>{5433});
+        QCOMPARE(parseApache(QStringLiteral("#Listen 12\nListen 80\nListen 127.0.0.1:8080\nListen [::]:443 https\n")),
+                 (QList<int>{80, 8080, 443}));
+        QCOMPARE(parseNginx(QStringLiteral("server {\n  listen 80 default_server;\n  listen [::]:80;\n  listen 127.0.0.1:8443 ssl; # x\n"
+                                           "  # listen 9999;\n  listen unix:/run/x.sock;\n}\n")),
+                 (QList<int>{80, 8443}));
+        QCOMPARE(parseTomcat(QStringLiteral("<!-- <Connector port=\"9999\"/> -->\n<Connector port=\"8009\" protocol=\"AJP/1.3\"/>\n"
+                                            "<Connector port=\"8081\"\n protocol=\"HTTP/1.1\" />")), QList<int>{8081});
+        QCOMPARE(parseRedis(QStringLiteral("# port 1\nport 6380\n")), QList<int>{6380});
+        QVERIFY(parseRedis(QStringLiteral("port 0\n")).isEmpty());
+        QCOMPARE(parseMongo(QStringLiteral("storage:\n  dbPath: /x\nnet:\n  port: 27018\n  bindIp: 127.0.0.1\n")), QList<int>{27018});
+        QVERIFY(parseMongo(QStringLiteral("other:\n  port: 1\n")).isEmpty());
+    }
+
+    void puertosDesdeArchivos()
+    {
+        QTemporaryDir root;
+        QDir(root.path()).mkpath(QStringLiteral("etc/my.cnf.d"));
+        QDir(root.path()).mkpath(QStringLiteral("etc/postgresql/16/main"));
+        auto write = [&](const QString &rel, const QByteArray &data) {
+            QFile f(root.path() + rel);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(data);
+        };
+        write(QStringLiteral("/etc/my.cnf"), "[mysqld]\nport=3306\n");
+        write(QStringLiteral("/etc/my.cnf.d/server.cnf"), "[mariadb]\nport=3310\n");
+        write(QStringLiteral("/etc/postgresql/16/main/postgresql.conf"), "port = 5434\n");
+        auto r = PortConfig::detect(QStringLiteral("mariadb"), {3306}, root.path());
+        QCOMPARE(r.ports, QList<int>{3310});                        // el archivo leído después gana
+        QCOMPARE(r.source, QStringLiteral("/etc/my.cnf.d/server.cnf"));
+        r = PortConfig::detect(QStringLiteral("postgresql"), {5432}, root.path());
+        QCOMPARE(r.ports, QList<int>{5434});
+        r = PortConfig::detect(QStringLiteral("nginx"), {80, 443}, root.path());
+        QCOMPARE(r.ports, (QList<int>{80, 443}));                    // sin archivos: los de fábrica
+        QVERIFY(r.source.isEmpty());
+        r = PortConfig::detect(QStringLiteral("docker"), {}, root.path());
+        QVERIFY(r.ports.isEmpty());
+    }
+
+
+    void traducciones()
+    {
+        // Cada T("...") del código tiene su traducción al inglés, con los mismos %1, %2…
+        const QStringList known = I18n::keys();
+        static const QRegularExpression call(QStringLiteral("\\bT\\(\\s*\"((?:[^\"\\\\]|\\\\.)*)\"\\s*\\)"));
+        static const QRegularExpression ph(QStringLiteral("%\\d"));
+        int count = 0;
+        const QStringList files = QDir(QStringLiteral(SERVIPANEL_SOURCE_DIR)).entryList({QStringLiteral("*.cpp")}, QDir::Files);
+        for (const QString &name : files) {
+            if (name == QLatin1String("i18n.cpp"))
+                continue;
+            QFile f(QStringLiteral(SERVIPANEL_SOURCE_DIR "/") + name);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            auto it = call.globalMatch(QString::fromUtf8(f.readAll()));
+            while (it.hasNext()) {
+                QString key = it.next().captured(1);
+                key.replace(QLatin1String("\\n"), QLatin1String("\n")).replace(QLatin1String("\\\""), QLatin1String("\""));
+                QVERIFY2(known.contains(key), qPrintable(name + QStringLiteral(": falta traducir «") + key + QStringLiteral("»")));
+                ++count;
+            }
+        }
+        QVERIFY(count > 150);
+        I18n::setLanguage(QStringLiteral("en"));
+        QCOMPARE(T("Detenido"), QStringLiteral("Stopped"));
+        QCOMPARE(T("texto sin traducción"), QStringLiteral("texto sin traducción"));
+        for (const QString &k : known) {
+            QSet<QString> a, b;
+            for (auto m = ph.globalMatch(k); m.hasNext();) a.insert(m.next().captured(0));
+            const QString en = T(k.toUtf8().constData());
+            for (auto m = ph.globalMatch(en); m.hasNext();) b.insert(m.next().captured(0));
+            QVERIFY2(a == b, qPrintable(QStringLiteral("marcadores distintos: ") + k));
+        }
+        I18n::setLanguage(QStringLiteral("es"));
+        QCOMPARE(T("Detenido"), QStringLiteral("Detenido"));
     }
 
     void reglaPolkit()

@@ -1,0 +1,47 @@
+name: "🗄️ Servicio · Service"
+description: "Un servicio no aparece, no inicia, o se muestra mal (puerto, memoria, estado) · A service is missing, won't start or shows wrong data"
+title: "[Servicio] "
+labels: ["servicio", "por revisar"]
+assignees: [Mbejutactico]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Si el servicio **no inicia**, casi siempre es su propia configuración: mira primero su registro con `servipanel logs SERVICIO`.
+        Si **no aparece**, puede que tu distro use otro nombre de unidad: agrégalo con «＋ Agregar servicio» y cuéntanos el nombre para sumarlo al catálogo.
+  - type: input
+    id: servicio
+    attributes:
+      label: "Servicio y nombre de la unidad · Service and unit name"
+      placeholder: "MariaDB · mariadb.service"
+    validations:
+      required: true
+  - type: dropdown
+    id: que
+    attributes:
+      label: "¿Qué pasa? · What happens?"
+      options:
+        - "No aparece en la lista · Not listed"
+        - "No inicia o se detiene solo · Won't start / stops"
+        - "Puerto, memoria o CPU incorrectos · Wrong port, memory or CPU"
+        - "Pide contraseña aunque activé «sin contraseña» · Asks for password anyway"
+        - "Otro · Other"
+    validations:
+      required: true
+  - type: textarea
+    id: datos
+    attributes:
+      label: "Datos · Info"
+      description: |
+        Pega la salida de · Paste the output of (cambia `SERVICIO`):
+        ```
+        bash -c 'servipanel --version; servipanel list; systemctl status SERVICIO --no-pager | head -20; systemctl list-unit-files --type=service | grep -i -E "maria|mysql|postgre|httpd|apache|nginx|php|tomcat|redis|valkey|mongo|docker"'
+        ```
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Registro · Logs (`servipanel logs SERVICIO`)"
+      render: text

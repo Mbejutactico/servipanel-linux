@@ -1,0 +1,12 @@
+name: "❓ Pregunta · Question"
+description: "Dudas sobre instalación o uso · Questions about installing or using it"
+title: "[Pregunta] "
+labels: ["pregunta"]
+assignees: [Mbejutactico]
+body:
+  - type: textarea
+    id: pregunta
+    attributes:
+      label: "¿Con qué necesitas ayuda? · What do you need help with?"
+    validations:
+      required: true

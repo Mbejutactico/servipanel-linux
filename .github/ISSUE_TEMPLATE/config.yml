@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "📖 Problemas frecuentes · Troubleshooting"
+    url: https://github.com/Mbejutactico/servipanel-linux#problemas-frecuentes
+    about: "Muchas dudas ya tienen respuesta en el README · Many questions are already answered in the README"

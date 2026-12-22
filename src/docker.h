@@ -4,9 +4,13 @@
 #include "logs.h"
 #include <QHash>
 #include <QList>
+#include <QElapsedTimer>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <functional>
+class QLocalSocket;
+class QTimer;
 
 struct PortMap {
     int privatePort = 0;   // puerto dentro del contenedor
@@ -49,15 +53,25 @@ public:
                                      const QString &error)>;
 
     explicit Docker(QObject *parent = nullptr);
-    // Socket a usar: SERVIPANEL_DOCKER_SOCKET, DOCKER_HOST (unix://), /var/run/docker.sock,
-    // el de Docker sin root ($XDG_RUNTIME_DIR/docker.sock) o el de Podman ($XDG_RUNTIME_DIR/podman/podman.sock)
+    // Socket a usar, el mismo que el comando docker: SERVIPANEL_DOCKER_SOCKET, DOCKER_HOST (unix://),
+    // el contexto actual (DOCKER_CONTEXT o el de ~/.docker/config.json: así anda con Docker Desktop),
+    // /var/run/docker.sock, Docker sin root ($XDG_RUNTIME_DIR/docker.sock) o Podman
     static QString findSocket();
+    // Dirección del contexto de Docker elegido ("" si es el de siempre o no hay)
+    static QString contextSocket();
+    // "Docker Desktop", "Podman", "Docker sin root" o "Docker"
+    QString engineName() const;
     QString socketPath() const { return m_socket; }
     bool demo() const { return m_demo; }
     // Con Docker detenido no se toca el socket: si está docker.socket, conectarse lo encendería solo
     void setDockerRunning(bool running);
     // Pide la lista (sin esperar); al llegar emite updated()
     void refresh();
+    // Lo que llama la ventana en cada vuelta. Si Docker avisa los cambios (eventos), casi no pregunta:
+    // solo cuando algo cambió y, por las dudas, cada 2 minutos. Si no, pregunta cada vez (como refresh()).
+    void poll();
+    bool listening() const { return m_eventsUp; }     // ¿llegan los eventos de Docker?
+    int requests() const { return m_requests; }        // pedidos de la lista hechos (para pruebas)
     Status status() const { return m_status; }
     QString statusText() const;          // explicación para la persona si no se pudo leer
     QList<Container> containers() const { return m_containers; }
@@ -77,6 +91,8 @@ Q_SIGNALS:
 
 private:
     void demoInit();
+    void startEvents();
+    void stopEvents();
     QString m_socket;
     bool m_demo = false;
     bool m_dockerRunning = true;
@@ -84,4 +100,11 @@ private:
     Status m_status = Status::Unknown;
     QString m_error;
     QList<Container> m_containers;
+    // Eventos: una conexión que queda abierta y Docker escribe cuando algo cambia
+    QPointer<QLocalSocket> m_events;
+    bool m_eventsUp = false;
+    QByteArray m_eventsBuf;
+    QTimer *m_debounce = nullptr;           // varios eventos seguidos = un solo pedido
+    QElapsedTimer m_lastRefresh, m_lastTry;
+    int m_requests = 0;
 };

@@ -21,7 +21,7 @@ Un panel para **iniciar, detener y vigilar los servicios de desarrollo** de tu P
 ### Funciones
 
 - Encuentra solos los servicios instalados: **MariaDB/MySQL, PostgreSQL, Apache, Nginx, Caddy, PHP-FPM, Tomcat, Redis/Valkey, MongoDB y Docker**, con los nombres de unidad de Arch, Debian/Ubuntu, Fedora y openSUSE
-- **Contenedores de Docker junto a los servicios** (también Podman): iniciar, detener y reiniciar, sus puertos, el proyecto de Docker Compose, su registro, abrirlos en el navegador y una terminal dentro. Si Docker está detenido no lo enciende por su cuenta
+- **Contenedores de Docker junto a los servicios** (también Docker Desktop y Podman: usa el mismo Docker que el comando `docker`): iniciar, detener y reiniciar, sus puertos, el proyecto de Docker Compose, su registro, abrirlos en el navegador y una terminal dentro. Si Docker está detenido no lo enciende por su cuenta
 - **Sitios locales con HTTPS:** `https://miproyecto.test` con candado y sin avisos del navegador, apuntando a un puerto (tu app, Apache, Tomcat, un contenedor…) o a una carpeta, con PHP si quieres. Ver [qué hace exactamente](#sitios-test-qué-hace-exactamente)
 - Un **interruptor** por servicio para iniciarlo o detenerlo, más **Reiniciar** e **Iniciar al encender la PC**
 - **Grupos con «Iniciar todos»:** por ejemplo LAMP = Apache + MariaDB + PHP-FPM, con un clic (también desde el reloj y la terminal)
@@ -136,7 +136,7 @@ Las tareas de administrador las hace `data/servipanel-root.sh` (va dentro del pr
 | El registro muestra pocas líneas | Tu usuario no puede leer todo el registro del sistema: `sudo usermod -aG systemd-journal $USER` y vuelve a iniciar sesión. |
 | Sigue pidiendo contraseña | Si agregaste servicios después de activar la opción, toca **Actualizar** debajo de ella. |
 | El puerto que muestra no es el que uso | Pasa el mouse sobre el puerto: dice de qué archivo lo leyó. Si tu configuración está en otro archivo, agrega el servicio a mano con su puerto. |
-| No aparecen mis contenedores | Tu usuario tiene que poder usar Docker: `sudo usermod -aG docker $USER` y vuelve a iniciar sesión (ese grupo equivale a ser administrador). Con Docker sin root o Podman, ServiPanel usa su socket solo. |
+| No aparecen mis contenedores | ServiPanel muestra los del mismo Docker que usa `docker ps` (el título dice cuál: Docker, Docker Desktop, Podman). Con **Docker Desktop**, tiene que estar abierto. Con el Docker del sistema, tu usuario tiene que poder usarlo: `sudo usermod -aG docker $USER` y vuelve a iniciar sesión (ese grupo equivale a ser administrador). Con Docker sin root o Podman, ServiPanel usa su socket solo. |
 | Docker está detenido y no lo enciende | Es a propósito: si Docker está apagado, ServiPanel no toca su socket (eso lo encendería solo). Enciéndelo con su interruptor. |
 | El navegador avisa que el sitio .test no es seguro | Ciérralo y ábrelo (lee los certificados al abrir). Firefox y Chrome instalados como Flatpak o Snap usan los suyos: agrega a mano `~/.local/share/servipanel/sitios/ca.crt`. Si falta `certutil`, instala `nss` (Arch) o `libnss3-tools` (Ubuntu). |
 | Los sitios no inician | Probablemente otro programa usa el puerto 443 (Apache o Nginx con HTTPS, o el Caddy del paquete). Mira la tarjeta **Sitios locales**: dice el motivo. |

@@ -44,9 +44,10 @@ ServiPanel lee el puerto de la configuración de cada servicio. Si no puede leer
 
 ## Contenedores
 
-ServiPanel habla con la **API de Docker** por su socket (no usa el comando `docker`). Lo busca en este orden: `SERVIPANEL_DOCKER_SOCKET`, `DOCKER_HOST` (`unix://…`), `/var/run/docker.sock`, Docker sin root (`$XDG_RUNTIME_DIR/docker.sock`) y **Podman** (`$XDG_RUNTIME_DIR/podman/podman.sock` o `/run/podman/podman.sock`, que entiende la misma API). Probado con Docker 29 (en el CI y a mano).
+ServiPanel habla con la **API de Docker** por su socket (no usa el comando `docker`), y elige **el mismo Docker que el comando `docker`**. Lo busca en este orden: `SERVIPANEL_DOCKER_SOCKET`, `DOCKER_HOST` (`unix://…`), el **contexto actual** (`DOCKER_CONTEXT` o `currentContext` de `~/.docker/config.json`, por ejemplo `desktop-linux` de **Docker Desktop**), `/var/run/docker.sock`, Docker sin root (`$XDG_RUNTIME_DIR/docker.sock`) y **Podman** (`$XDG_RUNTIME_DIR/podman/podman.sock` o `/run/podman/podman.sock`, que entiende la misma API). Probado con Docker 29 (en el CI y a mano).
 
 - Para el Docker del sistema, tu usuario tiene que estar en el grupo `docker`.
+- Los cambios llegan por los **eventos de Docker** (`/events`): no se pregunta la lista cada vuelta, solo cuando algo cambia (y cada 2 minutos por las dudas).
 - Si `docker.service` está detenido, ServiPanel **no toca el socket**: con `docker.socket` activo, conectarse lo encendería solo.
 - Un contenedor detenido con `docker stop` termina con el código 137 o 143: eso cuenta como «detenido», no como fallo.
 

@@ -374,6 +374,10 @@ const QHash<QString, QString> &english()
         {QStringLiteral("No se pudieron aplicar los sitios."), QStringLiteral("Couldn't apply the sites.")},
         {QStringLiteral("✗ El servicio de los sitios no está creado."), QStringLiteral("✗ The sites service isn't created.")},
         {QStringLiteral("Crear de nuevo"), QStringLiteral("Create it again")},
+        {QStringLiteral("(%1: %2)"), QStringLiteral("(%1: %2)")},
+        {QStringLiteral("Docker sin root"), QStringLiteral("Rootless Docker")},
+        {QStringLiteral("Docker Desktop no está abierto. Ábrelo para ver tus contenedores."), QStringLiteral("Docker Desktop isn't open. Open it to see your containers.")},
+        {QStringLiteral("Contenedores · %1"), QStringLiteral("Containers · %1")},
     };
     return dict;
 }

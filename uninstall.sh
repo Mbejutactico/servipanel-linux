@@ -52,5 +52,7 @@ update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || tru
 command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1
 
 info "ServiPanel desinstalado. Tus servicios, tus proyectos y sus datos no se tocaron."
-[[ -d "${XDG_DATA_HOME:-$HOME/.local/share}/servipanel" ]] && \
+if [[ -d "${XDG_DATA_HOME:-$HOME/.local/share}/servipanel" ]]; then
   echo "    Los certificados de desarrollo quedaron en ${XDG_DATA_HOME:-$HOME/.local/share}/servipanel (bórralos si no los usas)."
+fi
+exit 0

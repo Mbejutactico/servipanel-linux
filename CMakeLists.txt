@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(servipanel VERSION 0.2.0 LANGUAGES CXX)
+project(servipanel VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,9 +22,15 @@ add_library(servicore STATIC
   src/services.cpp src/services.h
   src/portconfig.cpp src/portconfig.h
   src/i18n.cpp src/i18n.h
+  src/logs.cpp src/logs.h
+  src/docker.cpp src/docker.h
+  src/sites.cpp src/sites.h
+  src/roothelper.cpp src/roothelper.h
 )
 target_include_directories(servicore PUBLIC src)
-target_link_libraries(servicore PUBLIC Qt6::Core Qt6::DBus)
+target_link_libraries(servicore PUBLIC Qt6::Core Qt6::DBus Qt6::Network)
+# Tareas de administrador de los sitios (se ejecutan con pkexec desde una copia temporal)
+qt_add_resources(servicore "ayudante" PREFIX "/" BASE data FILES data/servipanel-root.sh)
 
 # Interfaz (también la usan las pruebas de la ventana)
 add_library(serviui STATIC
@@ -34,6 +40,7 @@ add_library(serviui STATIC
   src/logdialog.cpp src/logdialog.h
   src/icons.cpp src/icons.h
   src/dbtools.cpp src/dbtools.h
+  src/sitesdialog.cpp src/sitesdialog.h
 )
 target_link_libraries(serviui PUBLIC servicore Qt6::Widgets Qt6::Network)
 
@@ -54,5 +61,9 @@ if(SERVIPANEL_TESTS)
   target_link_libraries(test_ui PRIVATE serviui Qt6::Test)
   add_test(NAME ui COMMAND test_ui)
   # TIMEOUT: si alguna ventana de diálogo quedara esperando, la prueba falla en vez de colgarse
-  set_tests_properties(ui PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SERVIPANEL_DEMO=1;SERVIPANEL_LANG=es")
+  set_tests_properties(ui PROPERTIES TIMEOUT 180 ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen;SERVIPANEL_DEMO=1;SERVIPANEL_LANG=es;SERVIPANEL_JOURNALCTL=${CMAKE_SOURCE_DIR}/tests/fake-journalctl")
+  # El ayudante de administrador, entero, dentro de una carpeta temporal que hace de /
+  add_test(NAME ayudante COMMAND bash ${CMAKE_SOURCE_DIR}/tests/root-helper.sh)
+  set_tests_properties(ayudante PROPERTIES TIMEOUT 120)
 endif()

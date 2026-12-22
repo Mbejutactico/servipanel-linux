@@ -1,6 +1,9 @@
 // Pruebas del núcleo de ServiPanel (sin pantalla ni systemd).
 #include "backend.h"
 #include "catalog.h"
+#include "docker.h"
+#include "logs.h"
+#include "sites.h"
 #include "i18n.h"
 #include "polkitrule.h"
 #include "portconfig.h"
@@ -8,8 +11,42 @@
 #include <QSignalSpy>
 #include <QDir>
 #include <QRegularExpression>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QProcess>
+#include <QSettings>
 #include <QTemporaryDir>
+#include <QTimeZone>
 #include <QtTest>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+// Respuestas de un Docker de mentira (el formato es el de Docker 29 de verdad)
+static const QByteArray kContainers = R"([
+ {"Id":"aaa111","Names":["/tienda-web-1"],"Image":"nginx:alpine","State":"running","Status":"Up 3 hours",
+  "Ports":[{"IP":"0.0.0.0","PrivatePort":80,"PublicPort":8081,"Type":"tcp"},{"IP":"::","PrivatePort":80,"PublicPort":8081,"Type":"tcp"}],
+  "Labels":{"com.docker.compose.project":"tienda"}},
+ {"Id":"bbb222","Names":["/viejo"],"Image":"sha256:0123456789abcdef0123","State":"exited","Status":"Exited (3) 2 hours ago",
+  "Ports":[{"PrivatePort":6379,"Type":"tcp"}],"Labels":{}},
+ {"Id":"ccc333","Names":["/tienda-db-1"],"Image":"postgres:16","State":"running","Status":"Up 3 hours",
+  "Ports":[{"IP":"127.0.0.1","PrivatePort":5432,"PublicPort":5433,"Type":"tcp"},{"PrivatePort":53,"PublicPort":5353,"Type":"udp"}],
+  "Labels":{"com.docker.compose.project":"tienda"}}
+])";
+
+static QByteArray frame(int stream, const QByteArray &data)
+{
+    QByteArray h(8, '\0');
+    h[0] = char(stream);
+    const quint32 n = quint32(data.size());
+    h[4] = char(n >> 24); h[5] = char(n >> 16); h[6] = char(n >> 8); h[7] = char(n);
+    return h + data;
+}
+
+static QByteArray chunked(const QByteArray &body)
+{
+    return QByteArray::number(body.size(), 16) + "\r\n" + body + "\r\n0\r\n\r\n";
+}
 
 class TestCore : public QObject {
     Q_OBJECT
@@ -132,7 +169,9 @@ private Q_SLOTS:
     {
         // Cada T("...") del código tiene su traducción al inglés, con los mismos %1, %2…
         const QStringList known = I18n::keys();
-        static const QRegularExpression call(QStringLiteral("\\bT\\(\\s*\"((?:[^\"\\\\]|\\\\.)*)\"\\s*\\)"));
+        // También los textos partidos en varias líneas: T("primera parte "\n "segunda")
+        static const QRegularExpression call(QStringLiteral("\\bT\\(\\s*((?:\"(?:[^\"\\\\]|\\\\.)*\"\\s*)+)\\)"));
+        static const QRegularExpression piece(QStringLiteral("\"((?:[^\"\\\\]|\\\\.)*)\""));
         static const QRegularExpression ph(QStringLiteral("%\\d"));
         int count = 0;
         const QStringList files = QDir(QStringLiteral(SERVIPANEL_SOURCE_DIR)).entryList({QStringLiteral("*.cpp")}, QDir::Files);
@@ -143,7 +182,9 @@ private Q_SLOTS:
             QVERIFY(f.open(QIODevice::ReadOnly));
             auto it = call.globalMatch(QString::fromUtf8(f.readAll()));
             while (it.hasNext()) {
-                QString key = it.next().captured(1);
+                QString key;
+                for (auto p = piece.globalMatch(it.next().captured(1)); p.hasNext();)
+                    key += p.next().captured(1);
                 key.replace(QLatin1String("\\n"), QLatin1String("\n")).replace(QLatin1String("\\\""), QLatin1String("\""));
                 QVERIFY2(known.contains(key), qPrintable(name + QStringLiteral(": falta traducir «") + key + QStringLiteral("»")));
                 ++count;
@@ -210,6 +251,322 @@ private Q_SLOTS:
                     .contains(QLatin1String("autoriz")));
         QCOMPARE(SystemdBackend::friendlyError(QStringLiteral("org.freedesktop.systemd1.NoSuchUnit"), QStringLiteral("x")),
                  QStringLiteral("El servicio no está instalado."));
+    }
+
+    // ------------------------------------------------------------ Docker
+
+    void dockerHttp()
+    {
+        int st = 0;
+        QByteArray body;
+        QHash<QByteArray, QByteArray> h;
+        QVERIFY(DockerApi::parseResponse("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+                                         "3\r\n[1,\r\n2\r\n2]\r\n0\r\n\r\n", &st, &body, &h));
+        QCOMPARE(st, 200);
+        QCOMPARE(body, QByteArray("[1,2]"));
+        QCOMPARE(h.value("content-type"), QByteArray("application/json"));
+        QVERIFY(DockerApi::parseResponse("HTTP/1.1 404 Not Found\r\nContent-Length: 38\r\nConnection: close\r\n\r\n"
+                                         "{\"message\":\"No such container: nope\"}\n", &st, &body));
+        QCOMPARE(st, 404);
+        QCOMPARE(DockerApi::errorMessage(body), QStringLiteral("No such container: nope"));
+        QVERIFY(!DockerApi::parseResponse("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc", &st, &body));   // incompleta
+        QVERIFY(!DockerApi::parseResponse("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nab", &st, &body));
+        QVERIFY(!DockerApi::parseResponse("basura\r\n\r\n", &st, &body));
+        QVERIFY(DockerApi::validRef(QStringLiteral("tienda-web-1")));
+        QVERIFY(DockerApi::validRef(QStringLiteral("aaa111")));
+        QVERIFY(!DockerApi::validRef(QStringLiteral("../../etc")));
+        QVERIFY(!DockerApi::validRef(QStringLiteral("a b")));
+        QVERIFY(!DockerApi::validRef(QStringLiteral("x?all=1")));
+    }
+
+    void dockerContenedores()
+    {
+        const QList<Container> list = DockerApi::parseContainers(kContainers);
+        QCOMPARE(list.size(), 3);
+        // Los de Compose primero, juntos y por nombre; después los sueltos
+        QCOMPARE(list.at(0).name, QStringLiteral("tienda-db-1"));
+        QCOMPARE(list.at(1).name, QStringLiteral("tienda-web-1"));
+        QCOMPARE(list.at(2).name, QStringLiteral("viejo"));
+        QCOMPARE(list.at(1).project, QStringLiteral("tienda"));
+        QCOMPARE(list.at(1).ports.size(), 1);                          // IPv4 e IPv6: una sola vez
+        QCOMPARE(list.at(1).publishedPorts(), (QList<int>{8081}));
+        QCOMPARE(list.at(0).publishedPorts(), (QList<int>{5433}));     // el UDP no cuenta
+        QVERIFY(list.at(0).running());
+        QVERIFY(!list.at(2).running());
+        QCOMPARE(list.at(2).exitCode, 3);
+        QVERIFY(list.at(2).failedExit());
+        Container stopped;
+        stopped.exitCode = 137;                 // docker stop tuvo que forzarlo: no es un fallo
+        QVERIFY(!stopped.failedExit());
+        stopped.exitCode = 143;
+        QVERIFY(!stopped.failedExit());
+        QCOMPARE(list.at(1).exitCode, -1);
+        QCOMPARE(list.at(2).image, QStringLiteral("0123456789ab"));    // imagen sin nombre: id corto
+        QVERIFY(list.at(2).publishedPorts().isEmpty());
+        QVERIFY(DockerApi::parseContainers("no es json").isEmpty());
+    }
+
+    void dockerRegistro()
+    {
+        // Sin terminal: stdout y stderr separados; una línea partida en dos pedazos (en medio de la ñ)
+        const QByteArray utf = QStringLiteral("error ñandú\n").toUtf8();
+        const QByteArray body = frame(1, "2026-12-22T14:37:27.899702221Z hola\n")
+                              + frame(2, "2026-12-22T14:37:28.5Z " + utf.left(8)) + frame(2, utf.mid(8))
+                              + frame(1, "2026-12-22T14:37:29Z sin salto");
+        const QList<LogLine> lines = DockerApi::parseLogs(body, true);
+        QCOMPARE(lines.size(), 3);
+        const qint64 base = QDateTime(QDate(2026, 12, 22), QTime(14, 37, 27), QTimeZone::utc()).toMSecsSinceEpoch() * 1000;
+        QCOMPARE(lines.at(0).text, QStringLiteral("hola"));
+        QCOMPARE(lines.at(0).usec, base + 899702);
+        QVERIFY(lines.at(0).source.isEmpty());
+        QCOMPARE(lines.at(1).text, QStringLiteral("error ñandú"));
+        QCOMPARE(lines.at(1).source, QStringLiteral("stderr"));
+        QCOMPARE(lines.at(1).usec, base + 1500000);
+        QCOMPARE(lines.at(2).text, QStringLiteral("sin salto"));
+        // Con terminal: texto tal cual
+        const QList<LogLine> tty = DockerApi::parseLogs("2026-12-22T14:37:28Z línea\r\nsin hora\n", false);
+        QCOMPARE(tty.size(), 2);
+        QCOMPARE(tty.at(0).text, QStringLiteral("línea"));
+        QCOMPARE(tty.at(1).text, QStringLiteral("sin hora"));
+        QCOMPARE(tty.at(1).usec, 0);
+    }
+
+    void dockerCliente()
+    {
+        // Un Docker de mentira en un socket propio
+        QTemporaryDir dir;
+        const QString path = dir.filePath(QStringLiteral("docker.sock"));
+        QLocalServer server;
+        QVERIFY(server.listen(path));
+        QStringList requests;
+        connect(&server, &QLocalServer::newConnection, &server, [&] {
+            QLocalSocket *c = server.nextPendingConnection();
+            auto buf = std::make_shared<QByteArray>();
+            connect(c, &QLocalSocket::readyRead, c, [&requests, c, buf] {
+                buf->append(c->readAll());
+                if (!buf->contains("\r\n\r\n"))
+                    return;
+                const QByteArray line = buf->left(buf->indexOf("\r\n"));
+                requests << QString::fromLatin1(line);
+                QByteArray reply;
+                if (line.startsWith("GET /containers/json"))
+                    reply = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n" + chunked(kContainers);
+                else if (line.startsWith("POST /containers/aaa111/start"))
+                    reply = "HTTP/1.1 204 No Content\r\n\r\n";
+                else if (line.startsWith("POST /containers/aaa111/stop"))
+                    reply = "HTTP/1.1 304 Not Modified\r\n\r\n";
+                else if (line.startsWith("POST /containers/aaa111/restart"))
+                    reply = "HTTP/1.1 500 Server Error\r\nContent-Type: application/json\r\nContent-Length: 24\r\n\r\n{\"message\":\"se rompió\"}";
+                else if (line.startsWith("GET /containers/aaa111/logs"))
+                    reply = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+                          + chunked(frame(1, "2026-12-22T10:00:00Z GET / 200\n") + frame(2, "2026-12-22T10:00:01Z upstream caído\n"));
+                else
+                    reply = "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}";
+                c->write(reply);
+                c->flush();
+                c->disconnectFromServer();
+            });
+        });
+        qputenv("SERVIPANEL_DOCKER_SOCKET", path.toLocal8Bit());
+        Docker d;
+        QCOMPARE(d.socketPath(), path);
+        QVERIFY(!d.demo());
+        QVERIFY(d.refreshAndWait());
+        QCOMPARE(d.status(), Docker::Status::Ok);
+        QCOMPARE(d.containers().size(), 3);
+        QVERIFY(d.find(QStringLiteral("tienda-web-1")));
+        QCOMPARE(d.find(QStringLiteral("bbb"))->name, QStringLiteral("viejo"));     // por el comienzo del id
+        QVERIFY(!d.find(QStringLiteral("no-existe")));
+        QCOMPARE(d.actAndWait(QStringLiteral("aaa111"), QStringLiteral("start")), QString());
+        QCOMPARE(d.actAndWait(QStringLiteral("aaa111"), QStringLiteral("stop")), QString());      // 304: ya estaba
+        QCOMPARE(d.actAndWait(QStringLiteral("aaa111"), QStringLiteral("restart")), QStringLiteral("se rompió"));
+        QVERIFY(!d.actAndWait(QStringLiteral("../x"), QStringLiteral("start")).isEmpty());
+        QVERIFY(!d.actAndWait(QStringLiteral("aaa111"), QStringLiteral("kill")).isEmpty());
+        QVERIFY(requests.contains(QStringLiteral("POST /containers/aaa111/stop?t=10 HTTP/1.1")));
+        QVERIFY(requests.contains(QStringLiteral("POST /containers/aaa111/start HTTP/1.1")));
+        QList<LogLine> lines;
+        QEventLoop loop;
+        d.logs(QStringLiteral("aaa111"), 200, 0, [&](const QList<LogLine> &l, const QString &) { lines = l; loop.quit(); });
+        loop.exec();
+        QCOMPARE(lines.size(), 2);
+        QCOMPARE(lines.at(1).text, QStringLiteral("upstream caído"));
+        QCOMPARE(lines.at(1).source, QStringLiteral("stderr"));
+        QVERIFY(requests.last().contains(QLatin1String("tail=200")));
+
+        // Sin socket
+        qputenv("SERVIPANEL_DOCKER_SOCKET", dir.filePath(QStringLiteral("nada.sock")).toLocal8Bit());
+        Docker none;
+        QVERIFY(!none.refreshAndWait());
+        QCOMPARE(none.status(), Docker::Status::NoSocket);
+        QVERIFY(!none.statusText().isEmpty());
+        // Socket que existe pero nadie atiende (Docker apagado)
+        const QString dead = dir.filePath(QStringLiteral("muerto.sock"));
+        const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        qstrncpy(addr.sun_path, QFile::encodeName(dead).constData(), sizeof(addr.sun_path));
+        QCOMPARE(::bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)), 0);
+        ::close(fd);
+        qputenv("SERVIPANEL_DOCKER_SOCKET", dead.toLocal8Bit());
+        Docker off;
+        QVERIFY(!off.refreshAndWait());
+        QCOMPARE(off.status(), Docker::Status::Stopped);
+        // Sin permiso (como usuario sin el grupo docker; root siempre puede, así que solo sin root)
+        if (getuid() != 0) {
+            QFile::setPermissions(path, QFileDevice::ReadOwner);
+            qputenv("SERVIPANEL_DOCKER_SOCKET", path.toLocal8Bit());
+            Docker denied;
+            QVERIFY(!denied.refreshAndWait());
+            QCOMPARE(denied.status(), Docker::Status::NoPermission);
+            QVERIFY(denied.statusText().contains(QLatin1String("usermod -aG docker")));
+        }
+        // Docker del sistema detenido: ni se intenta (conectarse lo encendería por docker.socket)
+        qputenv("SERVIPANEL_DOCKER_SOCKET", "/var/run/docker.sock");
+        Docker sys;
+        sys.setDockerRunning(false);
+        QVERIFY(!sys.refreshAndWait(200));
+        QCOMPARE(sys.status(), Docker::Status::Stopped);
+        qunsetenv("SERVIPANEL_DOCKER_SOCKET");
+    }
+
+    // ------------------------------------------------------------ registro
+
+    void registro()
+    {
+        QProcess p;
+        p.start(QStringLiteral(SERVIPANEL_SOURCE_DIR "/../tests/fake-journalctl"),
+                Logs::journalArgs(QStringLiteral("tomcat10.service"), Logs::Range::Last, Logs::Level::All));
+        QVERIFY(p.waitForFinished(10000));
+        const QList<LogLine> lines = Logs::parseJournal(p.readAllStandardOutput());
+        QCOMPARE(lines.size(), 10);
+        QVERIFY(lines.first().fromSystemd);
+        QVERIFY(lines.first().starting);
+        QCOMPARE(lines.last().text, QStringLiteral("hola"));                 // venía como bytes
+        // El motivo es el error del último intento, no el de antes ni el mensaje de systemd
+        QCOMPARE(Logs::failureReason(lines), QStringLiteral("java.net.BindException: Address already in use (Bind failed) puerto 8080"));
+        QVERIFY(Logs::failureReason({}).isEmpty());
+        QList<LogLine> soloAviso{LogLine{1, 4, QStringLiteral("x[1]"), QStringLiteral("cuidado"), false, false}};
+        QCOMPARE(Logs::failureReason(soloAviso), QStringLiteral("cuidado"));
+        // Búsqueda sin acentos ni mayúsculas, con el mismo largo
+        QCOMPARE(Logs::fold(QStringLiteral("ÑANDÚ Árbol")), QStringLiteral("nandu arbol"));
+        QCOMPARE(Logs::fold(QStringLiteral("ÑANDÚ Árbol")).size(), QStringLiteral("ÑANDÚ Árbol").size());
+        QVERIFY(Logs::matches(lines.at(4), QStringLiteral("NANDU")));
+        QVERIFY(Logs::matches(lines.at(4), QStringLiteral("catalina[4242]")));
+        QVERIFY(!Logs::matches(lines.at(4), QStringLiteral("mariadb")));
+        QVERIFY(Logs::format(lines.at(4)).contains(QLatin1String("catalina[4242]: Iniciando")));
+        // Argumentos de journalctl
+        const QStringList hour = Logs::journalArgs(QStringLiteral("a.service"), Logs::Range::Hour, Logs::Level::Errors, 50);
+        QVERIFY(hour.join(QLatin1Char(' ')).contains(QLatin1String("--since -1h")));
+        QVERIFY(hour.join(QLatin1Char(' ')).contains(QLatin1String("-p err")));
+        QVERIFY(hour.join(QLatin1Char(' ')).endsWith(QLatin1String("-n 50")));
+        QVERIFY(Logs::journalArgs(QStringLiteral("a.service"), Logs::Range::Boot, Logs::Level::Warnings).contains(QStringLiteral("-b")));
+        QVERIFY(Logs::journalArgs(QStringLiteral("a.service"), Logs::Range::Today, Logs::Level::Warnings).contains(QStringLiteral("warning")));
+    }
+
+    // ------------------------------------------------------------ sitios
+
+    void sitiosNombres()
+    {
+        QCOMPARE(Sites::normalizeName(QStringLiteral("MiProyecto")), QStringLiteral("miproyecto.test"));
+        QCOMPARE(Sites::normalizeName(QStringLiteral(" https://Tienda.test/ ")), QStringLiteral("tienda.test"));
+        QCOMPARE(Sites::normalizeName(QStringLiteral("api.tienda")), QStringLiteral("api.tienda.test"));
+        QCOMPARE(Sites::normalizeName(QStringLiteral("mi-app2")), QStringLiteral("mi-app2.test"));
+        for (const char *bad : {"mi proyecto", "ñandú", "-x", "x-", "", "a..b", "a_b", "x\"y"})
+            QVERIFY2(Sites::normalizeName(QString::fromUtf8(bad)).isEmpty(), bad);
+        QVERIFY(Sites::validName(QStringLiteral("app.test")));
+        QVERIFY(!Sites::validName(QStringLiteral("App.test")));
+        QVERIFY(!Sites::validName(QStringLiteral(".test")));
+        QVERIFY(!Sites::validName(QStringLiteral("app.com")));
+        QTemporaryDir dir;
+        QVERIFY(Sites::validFolder(dir.path()));
+        QVERIFY(!Sites::validFolder(QStringLiteral("relativa/carpeta")));
+        QVERIFY(!Sites::validFolder(dir.path() + QStringLiteral("/no-existe")));
+        for (const char *bad : {"/con\"comilla", "/con{llave}", "/con$dolar", "/a/../b", "/con%25"}) {
+            QDir().mkpath(dir.path() + QString::fromUtf8(bad));
+            QVERIFY2(!Sites::validFolder(dir.path() + QString::fromUtf8(bad)), bad);
+        }
+        const QList<Site> sites{{QStringLiteral("app.test"), QStringLiteral("puerto"), QStringLiteral("3000")},
+                                {QStringLiteral("blog.test"), QStringLiteral("php"), QStringLiteral("/home/ana/web")}};
+        QCOMPARE(Sites::helperArgs(sites), (QStringList{"app.test=puerto:3000", "blog.test=php:/home/ana/web"}));
+        QVERIFY(Sites::describe(sites.at(1)).contains(QLatin1String("PHP")));
+        // Guardar y leer (lo inválido se descarta)
+        QTemporaryDir cfg;
+        qputenv("XDG_CONFIG_HOME", cfg.path().toLocal8Bit());
+        Sites::save(sites);
+        QCOMPARE(Sites::load(), sites);
+        QSettings(QStringLiteral("servipanel"), QStringLiteral("servipanel"))
+            .setValue(QStringLiteral("sites"), QStringList{"ok.test|puerto|80", "mal.com|puerto|80", "x.test|puerto|99999",
+                                                           "y.test|raro|80", "ok.test|puerto|81", "z.test|carpeta|relativa"});
+        QCOMPARE(Sites::load().size(), 1);
+        qunsetenv("XDG_CONFIG_HOME");
+    }
+
+    void sitiosCertificados()
+    {
+        QTemporaryDir data;
+        qputenv("XDG_DATA_HOME", data.path().toLocal8Bit());
+        QString err;
+        QVERIFY2(Sites::issueCert(QStringLiteral("app.test"), &err), qPrintable(err));
+        QVERIFY(QFile::exists(Sites::caCert()) && QFile::exists(Sites::caKey()));
+        QCOMPARE(QFile::permissions(Sites::caKey()) & 0x0077, QFileDevice::Permissions());      // solo tú
+        QCOMPARE(QFile::permissions(Sites::keyFile(QStringLiteral("app.test"))) & 0x0077, QFileDevice::Permissions());
+        auto openssl = [](const QStringList &args) {
+            QProcess p;
+            p.setProcessChannelMode(QProcess::MergedChannels);
+            p.start(QStringLiteral("openssl"), args);
+            p.waitForFinished(10000);
+            return QString::fromUtf8(p.readAll());
+        };
+        QVERIFY(openssl({"verify", "-CAfile", Sites::caCert(), Sites::certFile("app.test")}).contains(QLatin1String(": OK")));
+        const QString ca = openssl({"x509", "-in", Sites::caCert(), "-noout", "-text"});
+        QVERIFY(ca.contains(QLatin1String("DNS:test")));                  // solo nombres .test
+        QVERIFY(ca.contains(QLatin1String("CA:TRUE, pathlen:0")));
+        const QString leaf = openssl({"x509", "-in", Sites::certFile("app.test"), "-noout", "-text"});
+        QVERIFY(leaf.contains(QLatin1String("DNS:app.test")));
+        QVERIFY(leaf.contains(QLatin1String("TLS Web Server Authentication")));
+        // Si sigue valiendo, no se vuelve a crear
+        QFile f(Sites::certFile(QStringLiteral("app.test")));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray before = f.readAll();
+        f.close();
+        QVERIFY(Sites::issueCert(QStringLiteral("app.test"), &err));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), before);
+        f.close();
+        // Autoridad nueva: el certificado se renueva solo
+        QFile::remove(Sites::caCert());
+        QFile::remove(Sites::caKey());
+        QVERIFY(Sites::issueCert(QStringLiteral("app.test"), &err));
+        QVERIFY(openssl({"verify", "-CAfile", Sites::caCert(), Sites::certFile("app.test")}).contains(QLatin1String(": OK")));
+        QVERIFY(!Sites::issueCert(QStringLiteral("google.com"), &err));
+        // ¿Confía el sistema? (copia exacta en el almacén del sistema)
+        QTemporaryDir root;
+        qputenv("SERVIPANEL_ROOT", root.path().toLocal8Bit());
+        QVERIFY(!Sites::caTrustedBySystem());
+        const QString anchors = root.path() + QStringLiteral("/etc/ca-certificates/trust-source/anchors");
+        QDir().mkpath(anchors);
+        QVERIFY(QFile::copy(Sites::caCert(), anchors + QLatin1Char('/') + Sites::anchorName()));
+        QVERIFY(Sites::caTrustedBySystem());
+        // Lo que va al ayudante
+        bool trust = true;
+        QString e;
+        qputenv("SERVIPANEL_CADDY", "/no/existe/caddy");
+        QVERIFY(Sites::prepareApply({{QStringLiteral("app.test"), QStringLiteral("puerto"), QStringLiteral("3000")}}, &trust, &e).isEmpty());
+        QVERIFY(e.contains(QLatin1String("Caddy")));
+        qputenv("SERVIPANEL_CADDY", "/bin/sh");
+        qputenv("SERVIPANEL_PHP_FPM", "/no/existe/php-fpm");
+        QVERIFY(Sites::prepareApply({{QStringLiteral("b.test"), QStringLiteral("php"), data.path()}}, &trust, &e).isEmpty());
+        QVERIFY(e.contains(QLatin1String("php-fpm")));
+        const QStringList args = Sites::prepareApply({{QStringLiteral("app.test"), QStringLiteral("puerto"), QStringLiteral("3000")}}, &trust, &e);
+        QCOMPARE(args, (QStringList{"sitios", Sites::dataDir(), "app.test=puerto:3000"}));
+        QVERIFY(!trust);                                                   // ya confiaba: no se vuelve a pedir
+        QFile::remove(anchors + QLatin1Char('/') + Sites::anchorName());
+        QCOMPARE(Sites::prepareApply({{QStringLiteral("app.test"), QStringLiteral("puerto"), QStringLiteral("3000")}}, &trust, &e).mid(0, 3),
+                 (QStringList{"sitios", "--confiar", Sites::caCert()}));
+        QVERIFY(trust);
+        QCOMPARE(Sites::prepareApply({}, &trust, &e), (QStringList{"sitios", Sites::dataDir()}));   // quitar todo
+        for (const char *v : {"SERVIPANEL_ROOT", "SERVIPANEL_CADDY", "SERVIPANEL_PHP_FPM", "XDG_DATA_HOME"})
+            qunsetenv(v);
     }
 };
 

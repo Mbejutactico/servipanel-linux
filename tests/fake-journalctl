@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+# journalctl de mentira para las pruebas: entiende -u, -p, -n y -o json (los demás se ignoran).
+import json, sys, time
+
+args = sys.argv[1:]
+def opt(name, default=None):
+    return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else default
+
+unit = opt("-u", "x.service")
+levels = {"emerg": 0, "alert": 1, "crit": 2, "err": 3, "warning": 4, "notice": 5, "info": 6, "debug": 7}
+maxprio = levels.get(opt("-p", "debug"), 7)
+n = int(opt("-n", "400"))
+now = int(time.time() * 1_000_000)
+
+def line(i, prio, msg, ident="catalina", pid="4242", msgid=None):
+    d = {"__REALTIME_TIMESTAMP": str(now - (100 - i) * 1_000_000), "PRIORITY": str(prio), "MESSAGE": msg,
+         "SYSLOG_IDENTIFIER": ident, "_PID": pid}
+    if msgid:
+        d["MESSAGE_ID"] = msgid
+    return d
+
+STARTING = "7d4958e842da4a758f6c1cdc7b36dcc5"
+name = unit.replace(".service", "")
+rows = [
+    line(1, 6, "Starting %s..." % name, "systemd", "1", STARTING),
+    line(2, 3, "error viejo de un intento anterior"),
+    line(3, 6, "Started %s." % name, "systemd", "1"),
+    line(10, 6, "Starting %s..." % name, "systemd", "1", STARTING),
+    line(11, 6, "Iniciando el servidor ñandú en 0.0.0.0"),
+    line(12, 4, "Aviso: falta la variable JAVA_HOME, uso la del sistema"),
+    line(13, 3, "java.net.BindException: Address already in use (Bind failed) puerto 8080"),
+    line(14, 6, "Deteniendo"),
+    line(15, 4, "%s.service: Main process exited, code=exited, status=1/FAILURE" % name, "systemd", "1"),
+    # Mensaje con bytes que no son UTF-8 válido: journalctl lo da como lista de números
+    {"__REALTIME_TIMESTAMP": str(now - 80 * 1_000_000), "PRIORITY": "6", "MESSAGE": [104, 111, 108, 97],
+     "SYSLOG_IDENTIFIER": "catalina", "_PID": "4242"},
+]
+rows.sort(key=lambda r: int(r["__REALTIME_TIMESTAMP"]))
+rows = [r for r in rows if int(r["PRIORITY"]) <= maxprio][-n:]
+for r in rows:
+    print(json.dumps(r, ensure_ascii=False))

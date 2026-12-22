@@ -1,0 +1,33 @@
+# Al desinstalar el paquete: se quitan los sitios locales que haya creado ServiPanel (su servicio, los
+# nombres de /etc/hosts y la autoridad de los certificados del sistema). Tus proyectos y tus servicios
+# no se tocan. Los certificados de tu carpeta personal quedan ahí (~/.local/share/servipanel).
+post_remove() {
+  local hubo=0
+  # Uno por uno y solo si existe: con una unidad que no existe, systemctl no apaga ninguna
+  local u
+  for u in servipanel-sitios.service servipanel-php.service; do
+    if [[ -e "/etc/systemd/system/$u" ]]; then
+      systemctl disable --now "$u" >/dev/null 2>&1 || true
+      rm -f "/etc/systemd/system/$u"
+      hubo=1
+    fi
+  done
+  [[ $hubo -eq 1 ]] && { systemctl daemon-reload >/dev/null 2>&1 || true; }
+  rm -rf /etc/servipanel/sitios
+  rmdir /etc/servipanel 2>/dev/null || true
+  if grep -q '^# >>> ServiPanel: sitios locales' /etc/hosts 2>/dev/null; then
+    local tmp
+    tmp="$(mktemp)"
+    awk '/^# >>> ServiPanel: sitios locales/{skip=1; next} /^# <<< ServiPanel$/{skip=0; next} !skip' /etc/hosts > "$tmp" \
+      && sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$tmp" && cat "$tmp" > /etc/hosts
+    rm -f "$tmp"
+    hubo=1
+  fi
+  if compgen -G '/etc/ca-certificates/trust-source/anchors/servipanel-*.crt' >/dev/null; then
+    rm -f /etc/ca-certificates/trust-source/anchors/servipanel-*.crt
+    update-ca-trust >/dev/null 2>&1 || true
+    hubo=1
+  fi
+  [[ $hubo -eq 1 ]] && echo ":: ServiPanel: se quitaron los sitios locales (.test) y su certificado del sistema."
+  return 0
+}

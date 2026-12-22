@@ -111,7 +111,7 @@ Exec=$BIN_DIR/servipanel
 Icon=servipanel
 Terminal=false
 Categories=Development;System;
-Keywords=mariadb;mysql;postgresql;apache;nginx;php;tomcat;redis;docker;servidor;server;xampp;
+Keywords=mariadb;mysql;postgresql;apache;nginx;php;tomcat;redis;docker;caddy;https;servidor;server;xampp;
 StartupWMClass=servipanel
 DESKTOP
 update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true

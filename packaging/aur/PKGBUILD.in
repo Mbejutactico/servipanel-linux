@@ -1,0 +1,52 @@
+# Maintainer: Mbejutactico <https://github.com/Mbejutactico>
+# Plantilla: el flujo de Release de GitHub completa la versión y el SHA-256 y publica el PKGBUILD
+# con cada release. Para AUR: ver docs/RELEASING.md («Publicar en AUR»).
+pkgname=servipanel
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Start, stop and watch your development services and Docker containers, and open local HTTPS sites (.test)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Mbejutactico/servipanel-linux"
+license=('MIT')
+depends=('qt6-base' 'systemd' 'polkit' 'openssl')
+makedepends=('cmake' 'ninja')
+optdepends=('caddy: sitios locales con HTTPS (miproyecto.test)'
+            'php-fpm: sitios locales con PHP'
+            'nss: que Firefox y Chrome confíen en el certificado de desarrollo (certutil)'
+            'docker: ver y manejar tus contenedores'
+            'mariadb: base de datos MariaDB'
+            'postgresql: base de datos PostgreSQL')
+install=servipanel.install
+source=("servipanel-$pkgver.tar.gz::$url/releases/download/v$pkgver/servipanel-$pkgver.tar.gz"
+        "servipanel.install")
+sha256sums=('@SHA256@'
+            '@INSTALL_SHA256@')
+
+build() {
+  cmake -S "servipanel-$pkgver" -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+    -DSERVIPANEL_TESTS=OFF
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  cd "servipanel-$pkgver"
+  install -Dm644 data/servipanel.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/servipanel.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -dm755 "$pkgdir/usr/share/applications"
+  cat > "$pkgdir/usr/share/applications/servipanel.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=ServiPanel
+GenericName=Panel de servidores
+GenericName[en]=Server panel
+Comment=Iniciar, detener y vigilar los servicios de desarrollo, los contenedores y los sitios .test
+Comment[en]=Start, stop and watch development services, containers and .test sites
+Exec=servipanel
+Icon=servipanel
+Terminal=false
+Categories=Development;System;
+Keywords=mariadb;mysql;postgresql;apache;nginx;php;tomcat;redis;docker;caddy;https;servidor;server;xampp;
+StartupWMClass=servipanel
+DESKTOP
+}

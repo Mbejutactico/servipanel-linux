@@ -17,6 +17,7 @@ mal()  { printf '  \033[31mMAL\033[0m  %s\n' "$*"; FALLAS=$((FALLAS + 1)); }
 anda() { if "$@" >"$R/salida" 2>&1; then ok "$DESC"; else mal "$DESC"; sed 's/^/        /' "$R/salida"; fi; }
 falla(){ if "$@" >"$R/salida" 2>&1; then mal "debía fallar: $DESC"; sed 's/^/        /' "$R/salida"; else ok "falla como debe: $DESC"; fi; }
 tiene(){ if grep -qF -- "$2" "$1"; then ok "$DESC"; else mal "$DESC (no encontré «$2» en ${1#"$R"})"; fi; }
+linea(){ if grep -qxF -- "$2" "$1"; then ok "$DESC"; else mal "$DESC (falta la línea «$2» en ${1#"$R"})"; fi; }
 notiene(){ if grep -qF -- "$2" "$1" 2>/dev/null; then mal "$DESC (sobra «$2» en ${1#"$R"})"; else ok "$DESC"; fi; }
 
 mkdir -p "$D" "$CASA/web" "$R/etc" "$R/etc/ca-certificates/trust-source/anchors"
@@ -138,8 +139,11 @@ DESC="nada fuera de la lista" falla env SERVIPANEL_TEST_PM=pacman bash "$H" inst
 DESC="tarea desconocida"      falla bash "$H" borrar-todo
 
 echo "== quitar todo"
+: > "$R/acciones.log"
 DESC="sin sitios"                          anda bash "$H" sitios "$D"
-DESC="se apagó el servicio"                tiene "$R/acciones.log" "systemctl disable --now servipanel-sitios.service"
+# Sin sitios con PHP ya no hay unidad de PHP: se apaga solo la de los sitios (con las dos juntas, systemctl no apaga ninguna)
+DESC="se apagó el servicio, solo"          linea "$R/acciones.log" "systemctl disable --now servipanel-sitios.service"
+DESC="no se nombra la unidad de PHP que no existe" notiene "$R/acciones.log" "servipanel-php"
 DESC="no quedan unidades"; bash -c "[[ ! -e '$UNI' && ! -e '$R/etc/servipanel/sitios' ]]" && ok "$DESC" || mal "$DESC"
 DESC="/etc/hosts sin el bloque"            notiene "$R/etc/hosts" "ServiPanel"
 DESC="/etc/hosts: lo que había sigue"      tiene "$R/etc/hosts" "mi-nas"

@@ -106,9 +106,11 @@ hosts_escribir() {   # hosts_escribir nombre… (sin nombres: quita el bloque)
 # ------------------------------------------------------------------ sitios
 quitar_sitios() {
   paso "Quitando los sitios locales"
-  if [[ -f "$UNIDADES/servipanel-sitios.service" || -f "$UNIDADES/servipanel-php.service" ]]; then
-    hacer systemctl disable --now servipanel-sitios.service servipanel-php.service 2>/dev/null || true
-  fi
+  # Uno por uno y solo si existe: con una unidad que no existe, systemctl no apaga ninguna
+  local u
+  for u in servipanel-sitios.service servipanel-php.service; do
+    if [[ -f "$UNIDADES/$u" ]]; then hacer systemctl disable --now "$u" 2>/dev/null || true; fi
+  done
   rm -f "$UNIDADES/servipanel-sitios.service" "$UNIDADES/servipanel-php.service"
   rm -f "$ETC/Caddyfile" "$ETC/php-fpm.conf" "$ETC/usuario"
   rmdir "$ETC" 2>/dev/null || true

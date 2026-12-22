@@ -3,12 +3,16 @@
 # no se tocan. Los certificados de tu carpeta personal quedan ahí (~/.local/share/servipanel).
 post_remove() {
   local hubo=0
-  if [[ -e /etc/systemd/system/servipanel-sitios.service || -e /etc/systemd/system/servipanel-php.service ]]; then
-    systemctl disable --now servipanel-sitios.service servipanel-php.service >/dev/null 2>&1 || true
-    rm -f /etc/systemd/system/servipanel-sitios.service /etc/systemd/system/servipanel-php.service
-    systemctl daemon-reload >/dev/null 2>&1 || true
-    hubo=1
-  fi
+  # Uno por uno y solo si existe: con una unidad que no existe, systemctl no apaga ninguna
+  local u
+  for u in servipanel-sitios.service servipanel-php.service; do
+    if [[ -e "/etc/systemd/system/$u" ]]; then
+      systemctl disable --now "$u" >/dev/null 2>&1 || true
+      rm -f "/etc/systemd/system/$u"
+      hubo=1
+    fi
+  done
+  [[ $hubo -eq 1 ]] && { systemctl daemon-reload >/dev/null 2>&1 || true; }
   rm -rf /etc/servipanel/sitios
   rmdir /etc/servipanel 2>/dev/null || true
   if grep -q '^# >>> ServiPanel: sitios locales' /etc/hosts 2>/dev/null; then

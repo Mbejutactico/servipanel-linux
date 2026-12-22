@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Desinstalador de ServiPanel. Nunca toca tus servicios ni sus datos: solo los archivos de ServiPanel.
+# Si usaste sitios locales (.test), quita su servicio, sus nombres de /etc/hosts y la autoridad de los
+# certificados del sistema. Tus proyectos no se tocan.
 set -uo pipefail
+REPO_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/servipanel"
 RULE=/etc/polkit-1/rules.d/50-servipanel.rules
@@ -22,6 +25,23 @@ if grep -qs '^nopass=true' "$CONF_DIR/servipanel.conf" || [[ -e "$RULE" ]]; then
   as_root rm -f "$RULE" || echo "No pude quitar $RULE; bórralo a mano con: sudo rm -f $RULE"
 fi
 
+# Sitios locales: el mismo ayudante que usa la app (sin sitios = quitar todo) y la autoridad del sistema
+HELPER="$REPO_DIR/data/servipanel-root.sh"
+TIENE_SITIOS=0
+[[ -e /etc/servipanel/sitios/usuario ]] && [[ "$(cat /etc/servipanel/sitios/usuario 2>/dev/null)" == "$(id -un)" ]] && TIENE_SITIOS=1
+for d in /etc/ca-certificates/trust-source/anchors /etc/pki/ca-trust/source/anchors /usr/local/share/ca-certificates /usr/share/pki/trust/anchors; do
+  [[ -e "$d/servipanel-$(id -un).crt" ]] && TIENE_SITIOS=1
+done
+if [[ $TIENE_SITIOS -eq 1 ]]; then
+  if [[ -f "$HELPER" ]]; then
+    info "Quitando los sitios locales (.test) y su certificado del sistema..."
+    as_root bash "$HELPER" sitios - && as_root bash "$HELPER" desconfiar \
+      || echo "No pude quitar los sitios locales; quítalos desde ServiPanel (Sitios .test) antes de desinstalar."
+  else
+    echo "Quedan sitios locales: quítalos desde ServiPanel (Sitios .test) antes de desinstalar."
+  fi
+fi
+
 rm -f  "$HOME/.local/bin/servipanel"
 rm -f  "$HOME/.local/share/applications/servipanel.desktop"
 rm -f  "$HOME/.local/share/icons/hicolor/scalable/apps/servipanel.svg"
@@ -31,4 +51,6 @@ rm -rf "$CONF_DIR"
 update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
 command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1
 
-info "ServiPanel desinstalado. Tus servicios y sus datos no se tocaron."
+info "ServiPanel desinstalado. Tus servicios, tus proyectos y sus datos no se tocaron."
+[[ -d "${XDG_DATA_HOME:-$HOME/.local/share}/servipanel" ]] && \
+  echo "    Los certificados de desarrollo quedaron en ${XDG_DATA_HOME:-$HOME/.local/share}/servipanel (bórralos si no los usas)."

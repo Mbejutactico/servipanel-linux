@@ -1,12 +1,18 @@
 #include "cli.h"
 #include "backend.h"
 #include "dbtools.h"
+#include "docker.h"
 #include "i18n.h"
+#include "logs.h"
 #include "polkitrule.h"
+#include "roothelper.h"
 #include "services.h"
+#include "sites.h"
 #include "sysinfo.h"
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QEventLoop>
+#include <QFileInfo>
 #include <QProcess>
 #include <QTextStream>
 #include <QThread>
@@ -25,7 +31,8 @@ static QTextStream &err()
 }
 
 static const QStringList kCommands = {"list", "status", "start", "stop", "restart", "enable", "disable", "logs",
-                                      "help", "polkit-rule", "group", "prepare", "console"};
+                                      "help", "polkit-rule", "group", "prepare", "console", "containers", "container",
+                                      "sites"};
 
 bool isCliCommand(const QStringList &args)
 {
@@ -44,13 +51,18 @@ void printHelp()
           << "  servipanel start|stop|restart SERVICIO [--forzar]\n"
           << "  servipanel enable|disable SERVICIO " << T("iniciar (o no) al encender la PC") << "\n"
           << "  servipanel logs SERVICIO           " << T("últimas líneas del registro") << "\n"
+          << "      --buscar TEXTO  --errores  --avisos  --desde hora|hoy|arranque\n"
           << "  servipanel group list|start|stop [GRUPO]   " << T("grupos (ej. LAMP)") << "\n"
           << "  servipanel prepare mariadb|postgresql      " << T("prepara los datos la primera vez") << "\n"
           << "  servipanel console mariadb|postgresql      " << T("abre la consola de la base de datos") << "\n"
+          << "  servipanel containers              " << T("contenedores de Docker y su estado") << "\n"
+          << "  servipanel container start|stop|restart|logs NOMBRE\n"
+          << "  servipanel sites                   " << T("sitios locales (https://….test)") << "\n"
+          << "  servipanel sites add NOMBRE PUERTO|CARPETA [--php] · sites remove NOMBRE\n"
           << "  servipanel polkit-rule             " << T("muestra la regla «sin contraseña» (no instala nada)") << "\n"
           << "  servipanel --version\n\n"
-          << T("SERVICIO es el nombre corto (mariadb, postgresql, apache, nginx, php-fpm, tomcat, redis,\n"
-               "mongodb, docker) o el nombre de la unidad (mariadb.service).") << "\n";
+          << T("SERVICIO es el nombre corto (mariadb, postgresql, apache, nginx, caddy, php-fpm, tomcat,\n"
+               "redis, mongodb, docker, sitios) o el nombre de la unidad (mariadb.service).") << "\n";
     out().flush();
 }
 
@@ -130,6 +142,33 @@ int runCli(const QStringList &argsIn)
 {
     QStringList args = argsIn;
     const bool force = args.removeAll(QStringLiteral("--forzar")) + args.removeAll(QStringLiteral("--force")) > 0;
+    // Filtros del registro
+    Logs::Level level = Logs::Level::All;
+    if (args.removeAll(QStringLiteral("--avisos")) + args.removeAll(QStringLiteral("--warnings")) > 0)
+        level = Logs::Level::Warnings;
+    if (args.removeAll(QStringLiteral("--errores")) + args.removeAll(QStringLiteral("--errors")) > 0)
+        level = Logs::Level::Errors;
+    QString needle;
+    Logs::Range range = Logs::Range::Last;
+    for (int i = 0; i < args.size(); ++i) {
+        const QString a = args.at(i);
+        if ((a == QLatin1String("--buscar") || a == QLatin1String("--grep")) && i + 1 < args.size()) {
+            needle = args.at(i + 1);
+            args.remove(i, 2);
+            --i;
+        } else if ((a == QLatin1String("--desde") || a == QLatin1String("--since")) && i + 1 < args.size()) {
+            const QString w = args.at(i + 1);
+            if (w == QLatin1String("hora") || w == QLatin1String("hour") || w == QLatin1String("1h")) range = Logs::Range::Hour;
+            else if (w == QLatin1String("hoy") || w == QLatin1String("today")) range = Logs::Range::Today;
+            else if (w == QLatin1String("arranque") || w == QLatin1String("boot")) range = Logs::Range::Boot;
+            else {
+                err() << T("--desde acepta: hora, hoy o arranque") << "\n";
+                return 2;
+            }
+            args.remove(i, 2);
+            --i;
+        }
+    }
     const QString cmd = args.value(0);
     if (cmd == QLatin1String("help") || cmd == QLatin1String("--help") || cmd == QLatin1String("-h")) {
         printHelp();
@@ -166,6 +205,156 @@ int runCli(const QStringList &argsIn)
         }
         if (!missing.isEmpty())
             out() << "\n" << T("No instalados: %1").arg(missing.join(QStringLiteral(", "))) << "\n";
+        return 0;
+    }
+
+    if (cmd == QLatin1String("containers") || cmd == QLatin1String("container")) {
+        Docker docker;
+        // Si Docker del sistema está detenido no se toca el socket (lo encendería solo)
+        if (const Service *d = Services::find(services, QStringLiteral("docker")))
+            docker.setDockerRunning(b->query(d->unit).running());
+        docker.refreshAndWait();
+        if (docker.status() != Docker::Status::Ok) {
+            err() << docker.statusText() << "\n";
+            return 1;
+        }
+        if (cmd == QLatin1String("containers")) {
+            const QList<Container> list = docker.containers();
+            if (list.isEmpty()) {
+                out() << T("No hay contenedores.") << "\n";
+                return 0;
+            }
+            int w = 8;
+            for (const Container &c : list)
+                w = qMax(w, int(c.name.size()) + 2);
+            out() << QStringLiteral("%1 %2 %3 %4\n").arg(T("NOMBRE"), -w).arg(T("ESTADO"), -11).arg(T("PUERTOS"), -16).arg(T("IMAGEN"));
+            for (const Container &c : list) {
+                QStringList p;
+                for (const PortMap &pm : c.ports)
+                    if (pm.publicPort > 0)
+                        p << QStringLiteral("%1→%2").arg(pm.publicPort).arg(pm.privatePort);
+                const QString state = c.running() ? T("ACTIVO") : c.failedExit() ? T("FALLÓ") + QStringLiteral(" (%1)").arg(c.exitCode) : T("DETENIDO");
+                out() << QStringLiteral("%1 %2 %3 %4%5\n").arg(c.name, -w).arg(state, -11)
+                             .arg(p.isEmpty() ? QStringLiteral("—") : p.join(QLatin1Char(' ')), -16).arg(c.image)
+                             .arg(c.project.isEmpty() ? QString() : QStringLiteral("  (") + T("proyecto %1").arg(c.project) + QLatin1Char(')'));
+            }
+            return 0;
+        }
+        const QString sub = args.value(1), name = args.value(2);
+        const Container *c = docker.find(name);
+        if (sub.isEmpty() || name.isEmpty()) {
+            err() << T("Uso: servipanel container start|stop|restart|logs NOMBRE") << "\n";
+            return 2;
+        }
+        if (!c) {
+            err() << T("No encontré el contenedor «%1». Usa «servipanel containers».").arg(name) << "\n";
+            return 1;
+        }
+        if (sub == QLatin1String("logs")) {
+            QList<LogLine> lines;
+            QString error;
+            QEventLoop loop;
+            docker.logs(c->id, 200, 0, [&](const QList<LogLine> &l, const QString &e) { lines = l; error = e; loop.quit(); });
+            loop.exec();
+            if (!error.isEmpty()) {
+                err() << error << "\n";
+                return 1;
+            }
+            for (const LogLine &l : std::as_const(lines))
+                if (Logs::matches(l, needle))
+                    out() << Logs::format(l) << "\n";
+            return 0;
+        }
+        if (sub != QLatin1String("start") && sub != QLatin1String("stop") && sub != QLatin1String("restart")) {
+            err() << T("Uso: servipanel container start|stop|restart|logs NOMBRE") << "\n";
+            return 2;
+        }
+        const QString e = docker.actAndWait(c->id, sub);
+        if (!e.isEmpty()) {
+            err() << c->name << ": " << e << "\n";
+            return 1;
+        }
+        out() << c->name << ": " << (sub == QLatin1String("start") ? T("iniciado") : sub == QLatin1String("stop") ? T("detenido") : T("reiniciado")) << ".\n";
+        return 0;
+    }
+
+    if (cmd == QLatin1String("sites")) {
+        const QString sub = args.value(1);
+        QList<Site> sites = Sites::load();
+        if (sub == QLatin1String("add") || sub == QLatin1String("remove")) {
+            const QString name = Sites::normalizeName(args.value(2));
+            if (name.isEmpty()) {
+                err() << T("Uso: servipanel sites add NOMBRE PUERTO|CARPETA [--php] · servipanel sites remove NOMBRE") << "\n";
+                return 2;
+            }
+            const bool exists = std::any_of(sites.cbegin(), sites.cend(), [&](const Site &x) { return x.name == name; });
+            if (sub == QLatin1String("remove")) {
+                if (!exists) {
+                    err() << T("No hay un sitio llamado %1.").arg(name) << "\n";
+                    return 1;
+                }
+                sites.erase(std::remove_if(sites.begin(), sites.end(), [&](const Site &x) { return x.name == name; }), sites.end());
+            } else {
+                if (exists) {
+                    err() << T("Ya hay un sitio llamado %1.").arg(name) << "\n";
+                    return 1;
+                }
+                const QString target = args.value(3);
+                bool isPort = false;
+                const int port = target.toInt(&isPort);
+                Site site;
+                if (isPort && port > 0 && port < 65536 && port != 443) {
+                    site = {name, QStringLiteral("puerto"), QString::number(port)};
+                } else {
+                    const QString dir = QFileInfo(target).absoluteFilePath();
+                    if (target.isEmpty() || !Sites::validFolder(dir)) {
+                        err() << T("Indica un puerto (1–65535, no el 443) o una carpeta que exista.") << "\n";
+                        return 2;
+                    }
+                    site = {name, args.contains(QStringLiteral("--php")) ? QStringLiteral("php") : QStringLiteral("carpeta"), dir};
+                }
+                sites << site;
+            }
+            bool trustNow = false;
+            QString error;
+            const QStringList hargs = Sites::prepareApply(sites, &trustNow, &error);
+            if (hargs.isEmpty()) {
+                err() << error << "\n";
+                return 1;
+            }
+            const QStringList cmdline = RootHelper::command(hargs);
+            if (cmdline.isEmpty()) {
+                err() << T("No pude preparar el ayudante de administrador.") << "\n";
+                return 1;
+            }
+            out() << T("Aplicando los sitios (te va a pedir la contraseña)…") << "\n";
+            out().flush();
+            QProcess p;
+            p.setProcessChannelMode(QProcess::ForwardedChannels);
+            p.start(cmdline.first(), cmdline.mid(1));
+            if (!p.waitForStarted(10000) || !p.waitForFinished(600000) || p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0) {
+                err() << T("No se pudieron aplicar los sitios.") << "\n";
+                return 1;
+            }
+            Sites::save(sites);
+            if (trustNow)
+                Sites::addToBrowsers(&error);
+            for (const Site &x : std::as_const(sites))
+                out() << "  " << x.url() << "  " << Sites::describe(x) << "\n";
+            return 0;
+        }
+        if (!sub.isEmpty() && sub != QLatin1String("list")) {
+            err() << T("Uso: servipanel sites add NOMBRE PUERTO|CARPETA [--php] · servipanel sites remove NOMBRE") << "\n";
+            return 2;
+        }
+        if (sites.isEmpty()) {
+            out() << T("No hay sitios locales. Agrégalos desde la ventana (🔒 Sitios .test).") << "\n";
+            return 0;
+        }
+        const ServiceState st = b->query(QStringLiteral("servipanel-sitios.service"));
+        out() << T("Servicio de los sitios: %1").arg(st.exists ? stateText(st) : T("no creado")) << "\n";
+        for (const Site &site : std::as_const(sites))
+            out() << "  " << site.url() << "  " << Sites::describe(site) << "\n";
         return 0;
     }
 
@@ -255,10 +444,26 @@ int runCli(const QStringList &argsIn)
     }
 
     if (cmd == QLatin1String("logs")) {
-        out().flush();
-        return QProcess::execute(QStringLiteral("journalctl"),
-                                 {QStringLiteral("-u"), svc->unit, QStringLiteral("-n"), QStringLiteral("200"),
-                                  QStringLiteral("--no-pager"), QStringLiteral("-o"), QStringLiteral("short-iso")});
+        QProcess p;
+        p.start(Logs::journalctl(), Logs::journalArgs(svc->unit, range, level, range == Logs::Range::Last ? 200 : 5000));
+        if (!p.waitForStarted(5000)) {
+            err() << T("No encontré journalctl.") << "\n";
+            return 1;
+        }
+        p.waitForFinished(60000);
+        const QList<LogLine> lines = Logs::parseJournal(p.readAllStandardOutput());
+        int shown = 0;
+        for (const LogLine &l : lines)
+            if (Logs::matches(l, needle)) {
+                out() << Logs::format(l) << "\n";
+                ++shown;
+            }
+        const QString e = QString::fromUtf8(p.readAllStandardError()).trimmed();
+        if (!e.isEmpty())
+            err() << e << "\n";
+        if (shown == 0 && !needle.isEmpty())
+            err() << T("Ninguna línea contiene «%1».").arg(needle) << "\n";
+        return p.exitCode() == 0 ? 0 : 1;
     }
 
     if (cmd == QLatin1String("prepare") || cmd == QLatin1String("console")) {

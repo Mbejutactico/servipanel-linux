@@ -21,6 +21,8 @@ Para cada servicio se usa el primer nombre de unidad que exista:
 | Redis / Valkey | `valkey`, `redis`, `redis-server` | 6379 |
 | MongoDB | `mongodb`, `mongod` | 27017 |
 | Docker | `docker` | — |
+| Caddy | `caddy` | 80, 443 |
+| Sitios locales (HTTPS) | `servipanel-sitios` (lo crea ServiPanel) | 443 |
 
 Si tu servicio usa otro nombre u otro puerto, agrégalo con **＋ Agregar servicio** y abre un issue para sumarlo al catálogo.
 
@@ -40,6 +42,23 @@ ServiPanel lee el puerto de la configuración de cada servicio. Si no puede leer
 | Redis / Valkey | `/etc/valkey/valkey.conf`, `/etc/redis/redis.conf`, `/etc/redis.conf` |
 | MongoDB | `/etc/mongodb.conf`, `/etc/mongod.conf` (`net: port:`) |
 
+## Contenedores
+
+ServiPanel habla con la **API de Docker** por su socket (no usa el comando `docker`). Lo busca en este orden: `SERVIPANEL_DOCKER_SOCKET`, `DOCKER_HOST` (`unix://…`), `/var/run/docker.sock`, Docker sin root (`$XDG_RUNTIME_DIR/docker.sock`) y **Podman** (`$XDG_RUNTIME_DIR/podman/podman.sock` o `/run/podman/podman.sock`, que entiende la misma API). Probado con Docker 29 (en el CI y a mano).
+
+- Para el Docker del sistema, tu usuario tiene que estar en el grupo `docker`.
+- Si `docker.service` está detenido, ServiPanel **no toca el socket**: con `docker.socket` activo, conectarse lo encendería solo.
+- Un contenedor detenido con `docker stop` termina con el código 137 o 143: eso cuenta como «detenido», no como fallo.
+
+## Sitios .test
+
+- **Caddy 2.6 o más nuevo** (Ubuntu 24.04 trae 2.6; Arch, la versión actual). Probado en el CI con Caddy, systemd y PHP de verdad.
+- **php-fpm** solo para los sitios con PHP. Se usa el de la distro (`php-fpm` en Arch, `php-fpm8.3` en Ubuntu…), con un grupo propio que corre con tu usuario.
+- **Certificados del sistema:** Arch (`/etc/ca-certificates/trust-source/anchors` + `update-ca-trust`), Fedora (`/etc/pki/ca-trust/source/anchors`), Debian/Ubuntu (`/usr/local/share/ca-certificates` + `update-ca-certificates`) y openSUSE (`/usr/share/pki/trust/anchors`). En Arch y Fedora, Firefox y Chromium usan esos certificados.
+- **Navegadores:** si está `certutil` (paquete `nss` o `libnss3-tools`), la autoridad también se agrega a Chrome/Chromium (`~/.pki/nssdb`) y a cada perfil de Firefox, también el de Snap y el de Flatpak. Chrome en Flatpak usa sus propios certificados.
+- **Nombres:** van a `/etc/hosts`, que respetan todos los navegadores y programas.
+- El puerto **443** tiene que estar libre. Apache o Nginx con HTTPS, o el Caddy del paquete encendido, lo ocupan: ServiPanel avisa al guardar un sitio y la tarjeta muestra el motivo si no inicia.
+
 ## Preparar bases de datos
 
 En Arch/CachyOS, MariaDB y PostgreSQL recién instalados no inician hasta que se crean sus datos. **Preparar** (o `servipanel prepare`) ejecuta con `pkexec` lo que indica la guía de Arch. Antes comprueba si ya existen; si existen, no toca nada.
@@ -49,5 +68,5 @@ En Arch/CachyOS, MariaDB y PostgreSQL recién instalados no inician hasta que se
 
 ## Notas
 - **Memoria y CPU** son del servicio completo (todos sus procesos, por cgroup), no solo del proceso principal. Si systemd no mide la CPU de ese servicio (`CPUAccounting`), se muestra «—».
-- **Registro:** para ver el registro completo de servicios del sistema, tu usuario debe estar en `systemd-journal` (o `wheel`/`adm`, según la distro).
+- **Registro:** para ver el registro completo de servicios del sistema, tu usuario debe estar en `systemd-journal` (o `wheel`/`adm`, según la distro). Se lee con `journalctl -o json`, así que se ven los niveles (error, aviso) aunque el servicio no los escriba en el texto.
 - **Sin contraseña:** necesita polkit con reglas JavaScript (`/etc/polkit-1/rules.d`), que está en todas las distros actuales.

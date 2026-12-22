@@ -34,7 +34,7 @@ QSet<int> DemoBackend::listeningPorts()
     QSet<int> ports = busy;
     static const QHash<QString, QList<int>> defaults = {
         {"mariadb.service", {3306}}, {"postgresql.service", {5432}}, {"httpd.service", {80, 443}},
-        {"tomcat10.service", {8080}}, {"valkey.service", {6379}}};
+        {"tomcat10.service", {8080}}, {"valkey.service", {6379}}, {"servipanel-sitios.service", {443}}};
     for (auto it = m_units.cbegin(); it != m_units.cend(); ++it)
         if (it->running())
             for (int p : defaults.value(it.key()))
@@ -283,7 +283,8 @@ DemoBackend::DemoBackend(QObject *parent) : Backend(parent)
     add(QStringLiteral("php-fpm.service"), "active", "disabled", 1390, 41, "The PHP FastCGI Process Manager");
     add(QStringLiteral("tomcat10.service"), "failed", "disabled", 0, 0, "Tomcat 10 servlet container");
     add(QStringLiteral("valkey.service"), "inactive", "disabled", 0, 0, "Advanced key-value store");
-    add(QStringLiteral("docker.service"), "inactive", "enabled", 0, 0, "Docker Application Container Engine");
+    add(QStringLiteral("docker.service"), "active", "enabled", 1502, 58, "Docker Application Container Engine");
+    add(QStringLiteral("servipanel-sitios.service"), "active", "enabled", 1610, 19, "ServiPanel: sitios locales con HTTPS");
 }
 
 void DemoBackend::refresh(const QString &unit)

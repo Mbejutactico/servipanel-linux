@@ -3,7 +3,9 @@
 #include "i18n.h"
 #include "icons.h"
 #include "logdialog.h"
+#include "logs.h"
 #include "polkitrule.h"
+#include "sitesdialog.h"
 #include "switch.h"
 #include "sysinfo.h"
 #include <QApplication>
@@ -25,6 +27,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QScrollArea>
@@ -42,6 +45,8 @@
 static const char *QSS = R"(
 QFrame#card { background: palette(base); border: 1px solid palette(mid); border-radius: 10px; }
 QFrame#notice { background: rgba(240, 180, 41, 40); border: 1px solid rgba(240, 180, 41, 140); border-radius: 8px; }
+QFrame#reason { background: rgba(214, 69, 69, 28); border: 1px solid rgba(214, 69, 69, 110); border-radius: 8px; }
+QFrame#crow { background: palette(base); border: 1px solid palette(mid); border-radius: 8px; }
 QLabel#name { font-weight: bold; font-size: 14px; }
 QLabel#dim { color: palette(placeholder-text); }
 QLabel#statval { font-weight: bold; }
@@ -87,6 +92,27 @@ MainWindow::MainWindow(Backend *backend, QWidget *parent) : QMainWindow(parent),
     setStyleSheet(QLatin1String(QSS));
     connect(m_backend, &Backend::actionFinished, this, &MainWindow::onActionFinished);
     connect(m_backend, &Backend::stateUpdated, this, &MainWindow::onStateUpdated);
+    m_docker = new Docker(this);
+    connect(m_docker, &Docker::updated, this, &MainWindow::updateContainers);
+    connect(m_docker, &Docker::actionFinished, this, [this](const QString &id, const QString &verb, bool ok, const QString &error) {
+        m_cpending.remove(id);
+        if (!ok)
+            m_cexpectStop.remove(id);
+        if (!ok) {
+            QString name = id;
+            for (const Container &c : m_docker->containers())
+                if (c.id == id)
+                    name = c.name;
+            m_status->setText(T("No se pudo %1 el contenedor %2: %3")
+                                  .arg(verb == QLatin1String("start") ? T("iniciar") : verb == QLatin1String("stop") ? T("detener") : T("reiniciar"),
+                                       name, error));
+            if (isVisible())
+                QMessageBox::warning(this, QStringLiteral("ServiPanel"), m_status->text());
+            else
+                notify(QStringLiteral("ServiPanel"), m_status->text());
+        }
+        updateContainers();
+    });
 
     auto *root = new QWidget;
     auto *v = new QVBoxLayout(root);
@@ -108,6 +134,18 @@ MainWindow::MainWindow(Backend *backend, QWidget *parent) : QMainWindow(parent),
     add->setToolTip(T("Agregar cualquier servicio de systemd (por ejemplo, tu propia API)"));
     connect(add, &QPushButton::clicked, this, &MainWindow::addService);
     head->addWidget(add);
+    auto *sitesBtn = new QPushButton(T("🔒 Sitios .test"));
+    sitesBtn->setAccessibleName(T("Sitios locales con HTTPS (miproyecto.test)"));
+    sitesBtn->setToolTip(T("Abrir tus proyectos como https://miproyecto.test, con candado"));
+    connect(sitesBtn, &QPushButton::clicked, this, [this] {
+        SitesDialog *d = sitesDialog();
+        d->setSuggestions(portSuggestions());
+        d->refresh();
+        d->show();
+        d->raise();
+        d->activateWindow();
+    });
+    head->addWidget(sitesBtn);
     auto *settingsBtn = new QPushButton(T("⚙ Ajustes"));
     settingsBtn->setAccessibleName(T("Ajustes de ServiPanel"));
     head->addWidget(settingsBtn);
@@ -219,6 +257,7 @@ MainWindow::MainWindow(Backend *backend, QWidget *parent) : QMainWindow(parent),
     o->addWidget(closeSettings);
 
     m_status = label(QString(), "dim");
+    m_status->setTextFormat(Qt::PlainText);         // puede traer nombres de contenedores o errores de afuera
     m_status->setWordWrap(true);
     m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);
     v->addWidget(m_status);
@@ -269,6 +308,36 @@ void MainWindow::rebuild()
         empty->setWordWrap(true);
         m_list->addWidget(empty);
     }
+    // Contenedores de Docker, debajo de los servicios
+    m_containersBox = new QWidget;
+    auto *cv = new QVBoxLayout(m_containersBox);
+    cv->setContentsMargins(0, 8, 0, 0);
+    cv->setSpacing(6);
+    auto *ch = new QHBoxLayout;
+    ch->addWidget(label(T("Contenedores"), "name"));
+    ch->addStretch(1);
+    m_showStopped = new QCheckBox(T("Mostrar los detenidos"));
+    m_showStopped->setChecked(m_settings.value(QStringLiteral("containersStopped"), true).toBool());
+    connect(m_showStopped, &QCheckBox::toggled, this, [this](bool on) {
+        m_settings.setValue(QStringLiteral("containersStopped"), on);
+        m_rowIds.clear();
+        updateContainers();
+    });
+    ch->addWidget(m_showStopped);
+    cv->addLayout(ch);
+    m_containersNote = label(QString(), "dim");
+    m_containersNote->setTextFormat(Qt::PlainText);
+    m_containersNote->setWordWrap(true);
+    m_containersNote->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    cv->addWidget(m_containersNote);
+    m_containerList = new QVBoxLayout;
+    m_containerList->setSpacing(6);
+    cv->addLayout(m_containerList);
+    m_containersBox->hide();
+    m_list->addWidget(m_containersBox);
+    m_rows.clear();
+    m_rowIds.clear();
+
     m_missing = label(missing.isEmpty() ? QString() : T("No instalados: %1").arg(missing.join(QStringLiteral(", "))), "dim");
     m_missing->setWordWrap(true);
     m_list->addWidget(m_missing);
@@ -384,6 +453,28 @@ void MainWindow::buildCard(const Service &s)
         c.firstTime = notice;
     }
 
+    // Por qué falló: la última línea de error del propio servicio, sin abrir el registro
+    {
+        auto *box = new QFrame;
+        box->setObjectName(QStringLiteral("reason"));
+        auto *rl = new QHBoxLayout(box);
+        rl->setContentsMargins(10, 6, 10, 6);
+        c.reason = new QLabel;
+        c.reason->setTextFormat(Qt::PlainText);       // viene del registro: nunca se interpreta como HTML
+        c.reason->setWordWrap(true);
+        c.reason->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        rl->addWidget(c.reason, 1);
+        auto *errs = smallButton(T("Ver errores"), T("Ver los errores de %1 en el registro").arg(s.spec.name));
+        const QString title = s.spec.name, u = s.unit;
+        connect(errs, &QPushButton::clicked, this, [this, title, u] {
+            (new LogDialog(title, u, this, Logs::Level::Warnings))->show();
+        });
+        rl->addWidget(errs, 0, Qt::AlignTop);
+        box->hide();
+        v->addWidget(box);
+        c.reasonBox = box;
+    }
+
     auto *tools = new QHBoxLayout;
     c.restart = smallButton(T("Reiniciar"), T("Reiniciar %1").arg(s.spec.name));
     tools->addWidget(c.restart);
@@ -394,6 +485,17 @@ void MainWindow::buildCard(const Service &s)
         const QUrl url(QStringLiteral("%1://localhost:%2").arg(s.spec.webScheme).arg(s.spec.ports.first()));
         connect(c.web, &QPushButton::clicked, this, [url] { QDesktopServices::openUrl(url); });
         tools->addWidget(c.web);
+    }
+    if (s.spec.id == QLatin1String("sitios")) {
+        auto *sitesBtn = smallButton(T("Sitios…"), T("Ver y cambiar los sitios locales"));
+        connect(sitesBtn, &QPushButton::clicked, this, [this] {
+            SitesDialog *d = sitesDialog();
+            d->setSuggestions(portSuggestions());
+            d->refresh();
+            d->show();
+            d->raise();
+        });
+        tools->addWidget(sitesBtn);
     }
 
     // Menú "Más": consola, phpMyAdmin/Adminer, configuración, preparar datos, quitar
@@ -492,6 +594,10 @@ void MainWindow::updateCard(ServiceCard &c, const ServiceState &st, const QSet<i
     c.state->setAccessibleName(QStringLiteral("%1: %2").arg(c.svc.spec.name, text));
     if (c.firstTime)
         c.firstTime->setVisible(st.failed() && !pendingRun);
+    const QString why = m_failures.value(c.svc.unit);
+    c.reason->setText(T("Motivo: %1").arg(why.size() > 400 ? why.left(400) + QStringLiteral("…") : why));
+    c.reason->setToolTip(why);
+    c.reasonBox->setVisible(st.failed() && !pendingRun && !why.isEmpty());
 
     // Mientras se cumple un pedido, el interruptor muestra lo que pidió la persona (no salta de vuelta)
     bool on = st.running() || st.active == QLatin1String("activating");
@@ -559,6 +665,17 @@ void MainWindow::poll()
     m_listening = m_backend->listeningPorts();
     for (const ServiceCard &c : std::as_const(m_cards))
         m_backend->refresh(c.svc.unit);
+    // Contenedores: si docker.service está detenido no se toca el socket (lo encendería solo)
+    bool dockerInstalled = false, dockerRunning = false;
+    for (const ServiceCard &c : std::as_const(m_cards))
+        if (c.svc.spec.id == QLatin1String("docker")) {
+            dockerInstalled = true;
+            const ServiceState st = m_states.value(c.svc.unit, m_backend->cached(c.svc.unit));
+            dockerRunning = st.running();
+        }
+    m_docker->setDockerRunning(!dockerInstalled || dockerRunning);
+    if (dockerInstalled || QFileInfo::exists(m_docker->socketPath()) || m_docker->demo())
+        m_docker->refresh();
 }
 
 void MainWindow::onStateUpdated(const QString &unit)
@@ -585,8 +702,35 @@ void MainWindow::onStateUpdated(const QString &unit)
             notify(T("%1 se detuvo").arg(c.svc.spec.name), st.failed() ? T("Falló: revisa el registro.") : QString());
         }
         m_states.insert(unit, st);
+        if (!st.failed())
+            m_failures.remove(unit);
+        else if (!m_failures.contains(unit))
+            fetchFailure(unit);
         updateCard(c, st, m_listening);
+        if (c.svc.spec.id == QLatin1String("docker") && old.running() != st.running())
+            QTimer::singleShot(0, this, &MainWindow::poll);   // Docker se encendió o apagó: los contenedores también
     }
+}
+
+// Busca en el registro por qué falló el último intento (sin esperar)
+void MainWindow::fetchFailure(const QString &unit)
+{
+    m_failures.insert(unit, QString());
+    auto *p = new QProcess(this);
+    connect(p, &QProcess::finished, this, [this, p, unit] {
+        p->deleteLater();
+        if (!m_failures.contains(unit))
+            return;                                     // ya no está fallado
+        m_failures.insert(unit, Logs::failureReason(Logs::parseJournal(p->readAllStandardOutput())));
+        for (ServiceCard &c : m_cards)
+            if (c.svc.unit == unit)
+                updateCard(c, m_states.value(unit), m_listening);
+    });
+    connect(p, &QProcess::errorOccurred, p, [p](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart)
+            p->deleteLater();
+    });
+    p->start(Logs::journalctl(), Logs::journalArgs(unit, Logs::Range::Last, Logs::Level::All, 80));
 }
 
 const ServiceCard *MainWindow::card(const QString &unit) const
@@ -977,6 +1121,23 @@ void MainWindow::rebuildTrayMenu()
     }
     if (m_cards.isEmpty())
         m_trayMenu->addAction(T("(sin servicios)"))->setEnabled(false);
+    const QList<Container> containers = m_docker->containers();
+    if (!containers.isEmpty()) {
+        m_trayMenu->addSection(T("Contenedores"));
+        int n = 0;
+        for (const Container &c : containers) {
+            if (++n > 15)
+                break;
+            QAction *a = m_trayMenu->addAction(c.name);
+            a->setCheckable(true);
+            a->setChecked(c.running());
+            a->setEnabled(!m_cpending.contains(c.id));
+            const QString id = c.id;
+            connect(a, &QAction::triggered, this, [this, id](bool on) {
+                containerAction(id, on ? QStringLiteral("start") : QStringLiteral("stop"));
+            });
+        }
+    }
     const QList<Group> groups = Services::groups();
     if (!groups.isEmpty()) {
         m_trayMenu->addSection(T("Grupos"));
@@ -993,6 +1154,7 @@ void MainWindow::rebuildTrayMenu()
 
 void MainWindow::notify(const QString &title, const QString &text)
 {
+    m_lastNotice = title;
     if (m_tray && m_tray->isVisible())
         m_tray->showMessage(title, text, Icons::app(), 5000);
 }
@@ -1030,4 +1192,294 @@ void MainWindow::quitApp()
     if (m_tray)
         m_tray->hide();
     QApplication::quit();
+}
+
+// ------------------------------------------------------------------ contenedores
+
+static QString containerStateText(const Container &c, QColor *color, bool dark)
+{
+    if (c.running() && c.state == QLatin1String("restarting")) {
+        *color = QColor(0xf0, 0xb4, 0x29);
+        return T("Reiniciándose");
+    }
+    if (c.running()) {
+        *color = dark ? QColor(0x2f, 0xd2, 0x7a) : QColor(0x1f, 0x9d, 0x5c);
+        return T("Activo");
+    }
+    if (c.paused()) {
+        *color = QColor(0xf0, 0xb4, 0x29);
+        return T("En pausa");
+    }
+    if (c.failedExit() || c.state == QLatin1String("dead")) {
+        *color = dark ? QColor(0xff, 0x6b, 0x6b) : QColor(0xd6, 0x45, 0x45);
+        return c.failedExit() ? T("Se detuvo con error (código %1)").arg(c.exitCode) : T("Falló");
+    }
+    *color = QColor(0x8b, 0x93, 0xa0);
+    return c.state == QLatin1String("created") ? T("Creado, sin iniciar") : T("Detenido");
+}
+
+// Puerto para abrir en el navegador: solo si publica uno que suele ser web (no el de una base de datos)
+static QUrl containerUrl(const Container &c)
+{
+    static const QList<int> web = {80, 443, 8080, 8443, 8000, 8008, 3000, 4000, 4200, 5000, 5173, 8081, 8888, 9000};
+    const PortMap *pick = nullptr;
+    for (const PortMap &p : c.ports)
+        if (p.publicPort > 0 && p.type != QLatin1String("udp") && web.contains(p.privatePort)
+            && (!pick || web.indexOf(p.privatePort) < web.indexOf(pick->privatePort)))
+            pick = &p;
+    if (!pick)
+        return {};
+    const bool tls = pick->privatePort == 443 || pick->privatePort == 8443;
+    return QUrl(QStringLiteral("%1://localhost:%2").arg(tls ? QStringLiteral("https") : QStringLiteral("http")).arg(pick->publicPort));
+}
+
+void MainWindow::rebuildContainers()
+{
+    while (QLayoutItem *it = m_containerList->takeAt(0)) {
+        if (it->widget())
+            it->widget()->deleteLater();
+        delete it;
+    }
+    m_rows.clear();
+    const bool showStopped = m_showStopped->isChecked();
+    const QString cli = m_docker->socketPath().contains(QLatin1String("podman")) ? QStringLiteral("podman") : QStringLiteral("docker");
+    for (const Container &c : m_docker->containers()) {
+        if (!showStopped && !c.running() && !c.paused() && !m_cpending.contains(c.id))
+            continue;
+        ContainerRow r;
+        r.id = c.id;
+        auto *f = new QFrame;
+        f->setObjectName(QStringLiteral("crow"));
+        r.frame = f;
+        auto *v = new QVBoxLayout(f);
+        v->setContentsMargins(12, 6, 12, 6);
+        v->setSpacing(2);
+        auto *top = new QHBoxLayout;
+        top->setSpacing(8);
+        r.dot = new QLabel;
+        top->addWidget(r.dot);
+        r.title = new QLabel;
+        r.title->setTextFormat(Qt::RichText);
+        top->addWidget(r.title, 1);
+        r.ports = label(QString(), "dim");
+        top->addWidget(r.ports);
+        top->addSpacing(6);
+        r.sw = new Switch(T("Iniciar o detener el contenedor %1").arg(c.name));
+        top->addWidget(r.sw);
+        v->addLayout(top);
+        auto *bottom = new QHBoxLayout;
+        r.state = new QLabel;
+        bottom->addWidget(r.state, 1);
+        r.restart = smallButton(T("Reiniciar"), T("Reiniciar el contenedor %1").arg(c.name));
+        r.logs = smallButton(T("Registro"), T("Ver el registro del contenedor %1").arg(c.name));
+        r.web = smallButton(T("Navegador"), T("Abrir el contenedor %1 en el navegador").arg(c.name));
+        auto *more = new QToolButton;
+        more->setObjectName(QStringLiteral("small"));
+        more->setText(T("Más"));
+        more->setAccessibleName(T("Más opciones del contenedor %1").arg(c.name));
+        more->setPopupMode(QToolButton::InstantPopup);
+        auto *menu = new QMenu(more);
+        const QString name = c.name, id = c.id;
+        connect(menu->addAction(T("Abrir una terminal dentro (%1 exec)").arg(cli)), &QAction::triggered, this, [this, cli, name] {
+            const QString cmd = QStringLiteral("%1 exec -it %2 sh -c 'command -v bash >/dev/null && exec bash || exec sh'").arg(cli, name);
+            if (DbTools::openTerminal(cmd, name).isEmpty())
+                m_status->setText(T("No encontré una terminal. Ejecuta a mano: %1").arg(cmd));
+        });
+        connect(menu->addAction(T("Copiar el nombre (%1)").arg(name)), &QAction::triggered, this,
+                [name] { QGuiApplication::clipboard()->setText(name); });
+        connect(menu->addAction(T("Copiar el ID")), &QAction::triggered, this, [id] { QGuiApplication::clipboard()->setText(id); });
+        more->setMenu(menu);
+        for (QWidget *w : {static_cast<QWidget *>(r.restart), static_cast<QWidget *>(r.logs), static_cast<QWidget *>(r.web),
+                           static_cast<QWidget *>(more)})
+            bottom->addWidget(w);
+        v->addLayout(bottom);
+        r.reason = label(QString(), "dim");
+        r.reason->setTextFormat(Qt::PlainText);
+        r.reason->setWordWrap(true);
+        r.reason->hide();
+        v->addWidget(r.reason);
+
+        connect(r.sw, &Switch::changed, this, [this, id](bool on) { containerAction(id, on ? QStringLiteral("start") : QStringLiteral("stop")); });
+        connect(r.restart, &QPushButton::clicked, this, [this, id] { containerAction(id, QStringLiteral("restart")); });
+        connect(r.logs, &QPushButton::clicked, this, [this, id, name] { (new LogDialog(name, m_docker, id, this))->show(); });
+        connect(r.web, &QPushButton::clicked, this, [this, id] {
+            for (const Container &x : m_docker->containers())
+                if (x.id == id)
+                    QDesktopServices::openUrl(containerUrl(x));
+        });
+        m_containerList->addWidget(f);
+        m_rows << r;
+    }
+}
+
+void MainWindow::updateContainers()
+{
+    if (!m_containersBox)
+        return;
+    bool dockerInstalled = false;
+    for (const ServiceCard &c : std::as_const(m_cards))
+        dockerInstalled |= c.svc.spec.id == QLatin1String("docker");
+    const Docker::Status status = m_docker->status();
+    const QList<Container> list = m_docker->containers();
+    m_containersBox->setVisible(dockerInstalled || status == Docker::Status::Ok || m_docker->demo()
+                                || status == Docker::Status::NoPermission);
+    int stopped = 0;
+    QStringList ids;
+    for (const Container &c : list) {
+        const bool visible = m_showStopped->isChecked() || c.running() || c.paused() || m_cpending.contains(c.id);
+        if (!c.running() && !c.paused())
+            ++stopped;
+        if (visible)
+            ids << c.id;
+    }
+    m_showStopped->setText(stopped ? T("Mostrar los detenidos (%1)").arg(stopped) : T("Mostrar los detenidos"));
+    if (status != Docker::Status::Ok && status != Docker::Status::Unknown)
+        m_containersNote->setText(m_docker->statusText());
+    else if (list.isEmpty())
+        m_containersNote->setText(T("No hay contenedores. Créalos con docker run o docker compose up y aparecen aquí."));
+    else if (ids.isEmpty())
+        m_containersNote->setText(T("Todos los contenedores están detenidos."));
+    else
+        m_containersNote->clear();
+    m_containersNote->setVisible(!m_containersNote->text().isEmpty());
+    if (ids != m_rowIds) {
+        m_rowIds = ids;
+        rebuildContainers();
+    }
+
+    const bool dark = palette().color(QPalette::Window).lightness() < 128;
+    const bool warn = m_settings.value(QStringLiteral("notify"), true).toBool();
+    for (const Container &c : list) {
+        // Aviso si un contenedor que funcionaba se detuvo solo
+        const bool was = m_cwasRunning.value(c.id, c.running());
+        if (was && !c.running() && !m_cpending.contains(c.id)) {
+            if (!m_cexpectStop.remove(c.id) && warn)      // si lo detuviste tú, no se avisa
+                notify(T("El contenedor %1 se detuvo").arg(c.name), c.failedExit() ? T("Código de salida %1: revisa su registro.").arg(c.exitCode) : QString());
+        }
+        if (c.running() && !m_cpending.contains(c.id))
+            m_cexpectStop.remove(c.id);
+        m_cwasRunning.insert(c.id, c.running());
+        if (c.failedExit() && !m_cfailures.contains(c.id + c.status.section(QLatin1Char(' '), 0, 1)))
+            fetchContainerFailure(c);
+    }
+    for (ContainerRow &r : m_rows) {
+        const Container *c = nullptr;
+        for (const Container &x : list)
+            if (x.id == r.id)
+                c = &x;
+        if (!c)
+            continue;
+        QColor color;
+        QString text = containerStateText(*c, &color, dark);
+        const QString pverb = m_cpending.value(c->id);
+        if (!pverb.isEmpty()) {
+            text = pverb == QLatin1String("stop") ? T("Deteniendo…") : pverb == QLatin1String("restart") ? T("Reiniciando…") : T("Iniciando…");
+            color = QColor(0xf0, 0xb4, 0x29);
+        }
+        r.dot->setPixmap(Icons::dot(color, 10));
+        QString info = c->image.toHtmlEscaped();
+        if (!c->project.isEmpty())
+            info += QStringLiteral(" · ") + T("proyecto %1").arg(c->project).toHtmlEscaped();
+        r.title->setText(QStringLiteral("<b>%1</b> <span style='color:palette(placeholder-text)'>%2</span>").arg(c->name.toHtmlEscaped(), info));
+        r.state->setText(QStringLiteral("<span style='color:%1'>%2</span>").arg(color.name(), text.toHtmlEscaped()));
+        r.state->setAccessibleName(QStringLiteral("%1: %2").arg(c->name, text));
+        QStringList p;
+        for (const PortMap &pm : c->ports)
+            if (pm.publicPort > 0)
+                p << QStringLiteral("%1→%2").arg(pm.publicPort).arg(pm.privatePort) + (pm.type == QLatin1String("udp") ? QStringLiteral("/udp") : QString());
+        r.ports->setText(p.isEmpty() ? QString() : T("Puertos %1").arg(p.join(QStringLiteral(", "))));
+        r.ports->setToolTip(T("Puerto de tu PC → puerto dentro del contenedor"));
+        const bool on = pverb.isEmpty() ? (c->running() || c->paused()) : pverb != QLatin1String("stop");
+        r.sw->setOn(on);
+        r.sw->setBusy(!pverb.isEmpty() || c->state == QLatin1String("restarting"));
+        r.restart->setEnabled(c->running() && pverb.isEmpty());
+        r.web->setVisible(!containerUrl(*c).isEmpty());
+        r.web->setEnabled(c->running());
+        const QString why = m_cfailures.value(c->id + c->status.section(QLatin1Char(' '), 0, 1));
+        r.reason->setText(T("Motivo: %1").arg(why));
+        r.reason->setToolTip(why);
+        r.reason->setVisible(c->failedExit() && pverb.isEmpty() && !why.isEmpty());
+    }
+}
+
+void MainWindow::fetchContainerFailure(const Container &c)
+{
+    const QString key = c.id + c.status.section(QLatin1Char(' '), 0, 1);
+    m_cfailures.insert(key, QString());
+    QPointer<MainWindow> self(this);
+    m_docker->logs(c.id, 30, 0, [self, key](const QList<LogLine> &lines, const QString &) {
+        MainWindow *w = self.data();
+        if (!w)
+            return;
+        // Lo último que escribió en stderr; si no escribió nada ahí, su última línea
+        QString why;
+        for (const LogLine &l : lines)
+            if (!l.text.trimmed().isEmpty() && (l.source == QLatin1String("stderr") || why.isEmpty()))
+                why = l.text.simplified();
+        for (auto it = lines.crbegin(); it != lines.crend(); ++it)
+            if (it->source == QLatin1String("stderr") && !it->text.trimmed().isEmpty()) {
+                why = it->text.simplified();
+                break;
+            }
+        w->m_cfailures.insert(key, why.left(400));
+        w->updateContainers();
+    });
+}
+
+void MainWindow::containerAction(const QString &id, const QString &verb)
+{
+    m_cpending.insert(id, verb);
+    if (verb == QLatin1String("stop"))
+        m_cexpectStop.insert(id);
+    m_status->clear();
+    m_docker->act(id, verb);
+    updateContainers();
+}
+
+Switch *MainWindow::containerSwitch(const QString &name) const
+{
+    for (const ContainerRow &r : m_rows)
+        for (const Container &c : m_docker->containers())
+            if (c.id == r.id && c.name == name)
+                return r.sw;
+    return nullptr;
+}
+
+QString MainWindow::containerState(const QString &name) const
+{
+    for (const ContainerRow &r : m_rows)
+        for (const Container &c : m_docker->containers())
+            if (c.id == r.id && c.name == name)
+                return r.state->accessibleName();
+    return {};
+}
+
+QString MainWindow::failureText(const QString &unit) const { return m_failures.value(unit); }
+
+QList<QPair<QString, int>> MainWindow::portSuggestions() const
+{
+    QList<QPair<QString, int>> out;
+    for (const ServiceCard &c : m_cards)
+        if (c.svc.spec.id != QLatin1String("sitios"))
+            for (int p : c.svc.spec.ports)
+                if (p != 443)
+                    out << qMakePair(c.svc.spec.name, p);
+    for (const Container &c : m_docker->containers())
+        for (int p : c.publishedPorts())
+            out << qMakePair(T("contenedor %1").arg(c.name), p);
+    return out;
+}
+
+SitesDialog *MainWindow::sitesDialog()
+{
+    if (!m_sites) {
+        m_sites = new SitesDialog(m_backend, portSuggestions(), this);
+        m_sites->setStyleSheet(QLatin1String(QSS));
+        connect(m_sites, &SitesDialog::changed, this, [this] {
+            rebuild();                       // aparece (o desaparece) la tarjeta «Sitios locales»
+            if (m_settings.value(QStringLiteral("nopass"), false).toBool())
+                refreshNoPasswordNote();
+        });
+    }
+    return m_sites;
 }

@@ -15,6 +15,8 @@ const QList<ServiceSpec> &known()
          {"httpd.service", "apache2.service"}, {80, 443}, "http", {"/etc/httpd", "/etc/apache2"}},
         {"nginx", "Nginx", T("Servidor web"),
          {"nginx.service"}, {80, 443}, "http", {"/etc/nginx"}},
+        {"caddy", "Caddy", T("Servidor web"),
+         {"caddy.service"}, {80, 443}, "http", {"/etc/caddy"}},
         {"php-fpm", "PHP-FPM", T("Intérprete PHP"),
          {"php-fpm.service", "php8.4-fpm.service", "php8.3-fpm.service", "php8.2-fpm.service",
           "php8.1-fpm.service", "php-fpm8.service"}, {}, "", {"/etc/php"}},
@@ -27,6 +29,9 @@ const QList<ServiceSpec> &known()
          {"mongodb.service", "mongod.service"}, {27017}, "", {"/etc"}},
         {"docker", "Docker", T("Contenedores"),
          {"docker.service"}, {}, "", {"/etc/docker"}},
+        // Lo crea ServiPanel al agregar sitios .test (Caddy con tu usuario, en el puerto 443)
+        {"sitios", T("Sitios locales (HTTPS)"), T("Sitios .test"),
+         {"servipanel-sitios.service"}, {443}, "", {"/etc/servipanel/sitios"}},
     };
     return list;
 }

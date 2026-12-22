@@ -65,6 +65,10 @@ jobs:
           install -Dm755 build/servipanel "stage/servipanel-$VERSION/bin/servipanel"
           strip "stage/servipanel-$VERSION/bin/servipanel"
           tar -C stage -czf "dist/servipanel-$VERSION-x86_64.tar.gz" "servipanel-$VERSION"
+          # PKGBUILD para AUR (con el SHA-256 del paquete de código) y su servipanel.install
+          sum="$(sha256sum "dist/servipanel-$VERSION.tar.gz" | cut -d' ' -f1)"
+          scripts/render-pkgbuild.sh "$VERSION" "$sum" dist/PKGBUILD
+          cat dist/PKGBUILD
           cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
 
       - name: Probar el paquete con el programa compilado (install.sh sin compilar)
@@ -131,6 +135,7 @@ jobs:
             echo "|---|---|"
             echo "| \`servipanel-$VERSION-x86_64.tar.gz\` | Código + programa ya compilado: instala en segundos (Arch/CachyOS, Fedora 40+, Ubuntu 24.04+). En otras distros, \`install.sh\` lo compila. · Source + prebuilt binary. |"
             echo "| \`servipanel-$VERSION.tar.gz\` | Solo código: \`install.sh\` compila (menos de un minuto). · Source only. |"
+            echo "| \`PKGBUILD\` + \`servipanel.install\` | Arch, CachyOS, Manjaro: \`makepkg -si\` en una carpeta con los dos archivos. · For Arch-based distros. |"
             echo
             echo '```bash'
             echo "tar xzf servipanel-$VERSION-x86_64.tar.gz && cd servipanel-$VERSION && bash install.sh"

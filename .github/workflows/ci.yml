@@ -1,6 +1,6 @@
 # Pruebas automáticas en cada cambio a master y en cada pull request.
-# Ubuntu 24.04 (Qt 6.4, la versión mínima) con una prueba sobre systemd de verdad,
-# y Arch Linux (Qt y GCC recientes, como CachyOS).
+# Ubuntu 24.04 (Qt 6.4, la versión mínima) con pruebas sobre systemd, Docker y Caddy de verdad,
+# y Arch Linux (Qt y GCC recientes, como CachyOS) con el paquete de AUR.
 name: CI
 
 on:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   ubuntu:
-    name: Ubuntu 24.04 · Qt 6.4 · systemd real
+    name: Ubuntu 24.04 · Qt 6.4 · systemd, Docker y Caddy reales
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -29,7 +29,10 @@ jobs:
       - name: Dependencias
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential cmake ninja-build qt6-base-dev shellcheck python3-yaml python3-dbus-next dbus
+          sudo apt-get install -y -qq build-essential cmake ninja-build qt6-base-dev shellcheck python3-yaml python3-dbus-next dbus \
+            caddy php-fpm libnss3-tools
+          # El paquete de Debian/Ubuntu enciende su propio Caddy en el puerto 80; los sitios usan el suyo
+          sudo systemctl disable --now caddy.service
 
       - name: Compilar (advertencias = error)
         run: |
@@ -41,8 +44,9 @@ jobs:
 
       - name: Scripts de shell (bash -n y shellcheck)
         run: |
-          for f in install.sh uninstall.sh tests/*.sh; do bash -n "$f"; done
-          shellcheck -S warning install.sh uninstall.sh tests/*.sh
+          for f in install.sh uninstall.sh tests/*.sh data/*.sh scripts/*.sh packaging/aur/servipanel.install; do bash -n "$f"; done
+          shellcheck -S warning install.sh uninstall.sh tests/*.sh data/*.sh scripts/*.sh
+          shellcheck -s bash -S warning packaging/aur/servipanel.install
 
       - name: Plantillas de issues
         run: python3 -c 'import glob, yaml; [print("OK", f) or yaml.safe_load(open(f)) for f in sorted(glob.glob(".github/**/*.yml", recursive=True))]'
@@ -59,6 +63,9 @@ jobs:
       - name: Prueba con systemd real
         run: sudo tests/integration.sh build/servipanel
 
+      - name: De punta a punta (contenedores y sitios .test con Docker, systemd, Caddy y PHP de verdad)
+        run: tests/e2e.sh build/servipanel
+
       - name: install.sh y uninstall.sh
         run: |
           bash install.sh
@@ -66,6 +73,7 @@ jobs:
           test -f ~/.local/share/applications/servipanel.desktop
           bash uninstall.sh
           test ! -e ~/.local/bin/servipanel
+          test ! -e /etc/servipanel/sitios && ! grep -q ServiPanel /etc/hosts
 
       - name: Captura de la ventana (servicios reales del runner)
         run: |
@@ -87,7 +95,7 @@ jobs:
       image: archlinux:base-20261213.0.638843@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
     steps:
       - name: Paquetes de la distro
-        run: pacman -Syu --noconfirm --needed base-devel cmake ninja qt6-base
+        run: pacman -Syu --noconfirm --needed base-devel cmake ninja qt6-base git desktop-file-utils
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,3 +108,32 @@ jobs:
 
       - name: Pruebas
         run: cd build && QT_QPA_PLATFORM=offscreen ctest --output-on-failure
+
+      - name: Paquete de AUR (makepkg, instalar, abrir y desinstalar)
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          version="$(sed -n 's/^project(servipanel VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)"
+          useradd -m armador
+          mkdir -p /tmp/pkg
+          git archive --format=tar.gz --prefix="servipanel-$version/" -o "/tmp/pkg/servipanel-$version.tar.gz" HEAD
+          sum="$(sha256sum "/tmp/pkg/servipanel-$version.tar.gz" | cut -d' ' -f1)"
+          scripts/render-pkgbuild.sh "$version" "$sum" /tmp/pkg/PKGBUILD      # lo mismo que hace el Release
+          # el código de este commit en vez del de GitHub (que se publica recién con el release)
+          sed -i "s|^source=(.*|source=(\"servipanel-$version.tar.gz\"|" /tmp/pkg/PKGBUILD
+          chown -R armador: /tmp/pkg
+          su armador -c "cd /tmp/pkg && makepkg --nodeps --noconfirm && makepkg --printsrcinfo > .SRCINFO"
+          cat /tmp/pkg/.SRCINFO
+          pacman -U --noconfirm /tmp/pkg/servipanel-*.pkg.tar.zst
+          pacman -Ql servipanel
+          desktop-file-validate /usr/share/applications/servipanel.desktop
+          test "$(servipanel --version)" = "ServiPanel $version"
+          # Al desinstalar quita lo que dejan los sitios locales (sin tocar el resto de /etc/hosts)
+          printf '127.0.0.1 localhost\n\n# >>> ServiPanel: sitios locales (no editar a mano)\n127.0.0.1\tapp.test\n# <<< ServiPanel\n' > /etc/hosts
+          mkdir -p /etc/servipanel/sitios /etc/ca-certificates/trust-source/anchors
+          echo "[Unit]" > /etc/systemd/system/servipanel-sitios.service
+          cp /etc/ssl/cert.pem /etc/ca-certificates/trust-source/anchors/servipanel-prueba.crt 2>/dev/null || touch /etc/ca-certificates/trust-source/anchors/servipanel-prueba.crt
+          pacman -R --noconfirm servipanel
+          ! grep -q ServiPanel /etc/hosts && grep -q localhost /etc/hosts
+          test ! -e /etc/systemd/system/servipanel-sitios.service && test ! -e /etc/servipanel
+          test ! -e /etc/ca-certificates/trust-source/anchors/servipanel-prueba.crt

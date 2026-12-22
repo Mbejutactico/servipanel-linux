@@ -65,7 +65,7 @@ QList<Service> resolve(Backend *b, QStringList *notInstalled)
         return false;
     };
     for (const ServiceSpec &spec : Catalog::known())
-        if (!take(spec) && notInstalled)
+        if (!take(spec) && notInstalled && spec.id != QLatin1String("sitios"))   // ese lo crea ServiPanel
             *notInstalled << spec.name;
     const QList<ServiceSpec> extra = extraFromSettings();
     for (const ServiceSpec &spec : extra)

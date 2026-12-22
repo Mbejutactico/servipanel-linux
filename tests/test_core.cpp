@@ -11,8 +11,10 @@
 #include <QSignalSpy>
 #include <QDir>
 #include <QRegularExpression>
+#include <QCryptographicHash>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QPointer>
 #include <QProcess>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -339,15 +341,22 @@ private Q_SLOTS:
         QLocalServer server;
         QVERIFY(server.listen(path));
         QStringList requests;
+        QPointer<QLocalSocket> events;           // la conexión de eventos queda abierta
         connect(&server, &QLocalServer::newConnection, &server, [&] {
             QLocalSocket *c = server.nextPendingConnection();
             auto buf = std::make_shared<QByteArray>();
-            connect(c, &QLocalSocket::readyRead, c, [&requests, c, buf] {
+            connect(c, &QLocalSocket::readyRead, c, [&requests, &events, c, buf] {
                 buf->append(c->readAll());
                 if (!buf->contains("\r\n\r\n"))
                     return;
                 const QByteArray line = buf->left(buf->indexOf("\r\n"));
                 requests << QString::fromLatin1(line);
+                if (line.startsWith("GET /events")) {
+                    c->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n");
+                    c->flush();
+                    events = c;
+                    return;
+                }
                 QByteArray reply;
                 if (line.startsWith("GET /containers/json"))
                     reply = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n" + chunked(kContainers);
@@ -393,6 +402,30 @@ private Q_SLOTS:
         QCOMPARE(lines.at(1).source, QStringLiteral("stderr"));
         QVERIFY(requests.last().contains(QLatin1String("tail=200")));
 
+        // Eventos: Docker avisa los cambios y ServiPanel deja de preguntar cada vuelta
+        d.poll();
+        QTRY_VERIFY_WITH_TIMEOUT(d.listening(), 3000);
+        QVERIFY(requests.contains(QStringLiteral("GET /events?filters=%7B%22type%22%3A%5B%22container%22%5D%7D HTTP/1.1")));
+        QTest::qWait(100);
+        const int before = d.requests();
+        for (int i = 0; i < 20; ++i)                       // 20 vueltas de la ventana (30 s): ni una pregunta más
+            d.poll();
+        QTest::qWait(400);
+        QCOMPARE(d.requests(), before);
+        // Llegan tres eventos seguidos (por ejemplo, docker compose up): una sola pregunta
+        const QByteArray ev = "{\"Type\":\"container\",\"Action\":\"start\"}\n";
+        for (int i = 0; i < 3; ++i)
+            events->write(QByteArray::number(ev.size(), 16) + "\r\n" + ev + "\r\n");
+        events->flush();
+        QTRY_COMPARE_WITH_TIMEOUT(d.requests(), before + 1, 3000);
+        QTest::qWait(500);
+        QCOMPARE(d.requests(), before + 1);
+        // Se corta (Docker se apagó o se reinició): vuelve a preguntar en cada vuelta
+        events->disconnectFromServer();
+        QTRY_VERIFY_WITH_TIMEOUT(!d.listening(), 3000);
+        d.poll();
+        QTRY_COMPARE_WITH_TIMEOUT(d.requests(), before + 2, 3000);
+
         // Sin socket
         qputenv("SERVIPANEL_DOCKER_SOCKET", dir.filePath(QStringLiteral("nada.sock")).toLocal8Bit());
         Docker none;
@@ -427,6 +460,51 @@ private Q_SLOTS:
         QVERIFY(!sys.refreshAndWait(200));
         QCOMPARE(sys.status(), Docker::Status::Stopped);
         qunsetenv("SERVIPANEL_DOCKER_SOCKET");
+    }
+
+    void dockerContexto()
+    {
+        // (sin cadenas R"(…)" dentro de la clase: el moc de Qt 6.4 se confunde con sus llaves)
+        // El mismo Docker que el comando docker: el contexto actual (así anda con Docker Desktop)
+        QTemporaryDir cfg;
+        const QByteArray name = "desktop-linux";
+        const QString hash = QString::fromLatin1(QCryptographicHash::hash(name, QCryptographicHash::Sha256).toHex());
+        QCOMPARE(hash, QStringLiteral("fe9c6bd7a66301f49ca9b6a70b217107cd1284598bfc254700c989b916da791e"));   // como lo guarda docker
+        QDir().mkpath(cfg.filePath(QStringLiteral("contexts/meta/") + hash));
+        auto write = [](const QString &path, const QByteArray &data) {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(data);
+        };
+        write(cfg.filePath(QStringLiteral("config.json")), "{\"auths\": {}, \"currentContext\": \"desktop-linux\"}");
+        write(cfg.filePath(QStringLiteral("contexts/meta/") + hash + QStringLiteral("/meta.json")),
+              "{\"Name\":\"desktop-linux\",\"Metadata\":{},\"Endpoints\":{\"docker\":{\"Host\":"
+              "\"unix:///home/ana/.docker/desktop/docker.sock\",\"SkipTLSVerify\":false}}}");
+        qunsetenv("SERVIPANEL_DOCKER_SOCKET");
+        qunsetenv("DOCKER_HOST");
+        qunsetenv("DOCKER_CONTEXT");
+        qputenv("DOCKER_CONFIG", cfg.path().toLocal8Bit());
+        QCOMPARE(Docker::contextSocket(), QStringLiteral("/home/ana/.docker/desktop/docker.sock"));
+        QCOMPARE(Docker::findSocket(), QStringLiteral("/home/ana/.docker/desktop/docker.sock"));
+        Docker desktop;
+        QCOMPARE(desktop.engineName(), QStringLiteral("Docker Desktop"));
+        desktop.setDockerRunning(false);           // docker.service detenido no importa: Desktop es otro
+        QVERIFY(!desktop.refreshAndWait());
+        QCOMPARE(desktop.status(), Docker::Status::NoSocket);
+        QVERIFY(desktop.statusText().contains(QLatin1String("Docker Desktop")));     // «no está abierto»
+        // DOCKER_HOST manda sobre el contexto; DOCKER_CONTEXT elige otro
+        qputenv("DOCKER_HOST", "unix:///run/otro.sock");
+        QCOMPARE(Docker::findSocket(), QStringLiteral("/run/otro.sock"));
+        qunsetenv("DOCKER_HOST");
+        qputenv("DOCKER_CONTEXT", "default");
+        QVERIFY(Docker::contextSocket().isEmpty());
+        qputenv("DOCKER_CONTEXT", "no-existe");
+        QVERIFY(Docker::contextSocket().isEmpty());
+        qunsetenv("DOCKER_CONTEXT");
+        // Sin contexto elegido: el de siempre
+        write(cfg.filePath(QStringLiteral("config.json")), "{\"auths\": {}}");
+        QVERIFY(Docker::contextSocket().isEmpty());
+        qunsetenv("DOCKER_CONFIG");
     }
 
     // ------------------------------------------------------------ registro

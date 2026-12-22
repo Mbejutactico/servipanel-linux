@@ -314,7 +314,8 @@ void MainWindow::rebuild()
     cv->setContentsMargins(0, 8, 0, 0);
     cv->setSpacing(6);
     auto *ch = new QHBoxLayout;
-    ch->addWidget(label(T("Contenedores"), "name"));
+    m_containersTitle = label(T("Contenedores"), "name");
+    ch->addWidget(m_containersTitle);
     ch->addStretch(1);
     m_showStopped = new QCheckBox(T("Mostrar los detenidos"));
     m_showStopped->setChecked(m_settings.value(QStringLiteral("containersStopped"), true).toBool());
@@ -674,8 +675,9 @@ void MainWindow::poll()
             dockerRunning = st.running();
         }
     m_docker->setDockerRunning(!dockerInstalled || dockerRunning);
-    if (dockerInstalled || QFileInfo::exists(m_docker->socketPath()) || m_docker->demo())
-        m_docker->refresh();
+    if (dockerInstalled || QFileInfo::exists(m_docker->socketPath()) || m_docker->demo()
+        || m_docker->engineName() == QLatin1String("Docker Desktop"))
+        m_docker->poll();                    // con los eventos de Docker, casi no pregunta
 }
 
 void MainWindow::onStateUpdated(const QString &unit)
@@ -1321,8 +1323,13 @@ void MainWindow::updateContainers()
         dockerInstalled |= c.svc.spec.id == QLatin1String("docker");
     const Docker::Status status = m_docker->status();
     const QList<Container> list = m_docker->containers();
-    m_containersBox->setVisible(dockerInstalled || status == Docker::Status::Ok || m_docker->demo()
+    const bool desktop = m_docker->engineName() == QLatin1String("Docker Desktop");
+    m_containersBox->setVisible(dockerInstalled || desktop || status == Docker::Status::Ok || m_docker->demo()
                                 || status == Docker::Status::NoPermission);
+    // De qué Docker son (el mismo que usa el comando docker en la terminal)
+    m_containersTitle->setText(m_docker->engineName() == QLatin1String("Docker") ? T("Contenedores")
+                                                                                   : T("Contenedores · %1").arg(m_docker->engineName()));
+    m_containersTitle->setToolTip(m_docker->socketPath());
     int stopped = 0;
     QStringList ids;
     for (const Container &c : list) {

@@ -224,6 +224,8 @@ int runCli(const QStringList &argsIn)
                 out() << T("No hay contenedores.") << "\n";
                 return 0;
             }
+            if (docker.engineName() != QLatin1String("Docker"))
+                out() << T("(%1: %2)").arg(docker.engineName(), docker.socketPath()) << "\n";
             int w = 8;
             for (const Container &c : list)
                 w = qMax(w, int(c.name.size()) + 2);

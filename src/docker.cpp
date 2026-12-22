@@ -1,6 +1,8 @@
 #include "docker.h"
 #include "i18n.h"
+#include <QCryptographicHash>
 #include <QDateTime>
+#include <QFile>
 #include <QDir>
 #include <QEventLoop>
 #include <QFileInfo>
@@ -8,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalSocket>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QTimeZone>
 #include <QTimer>
@@ -217,8 +220,121 @@ Docker::Docker(QObject *parent) : QObject(parent)
 {
     m_demo = qEnvironmentVariableIntValue("SERVIPANEL_DEMO") == 1 && !qEnvironmentVariableIsSet("SERVIPANEL_DOCKER_SOCKET");
     m_socket = findSocket();
+    m_debounce = new QTimer(this);
+    m_debounce->setSingleShot(true);
+    m_debounce->setInterval(250);
+    connect(m_debounce, &QTimer::timeout, this, &Docker::refresh);
     if (m_demo)
         demoInit();
+}
+
+void Docker::poll()
+{
+    if (m_demo || !m_dockerRunning) {
+        stopEvents();
+        refresh();                                  // no toca el socket (ver refresh)
+        return;
+    }
+    if (m_eventsUp) {
+        // Docker avisa cada cambio (y si la conexión se corta, se nota y se vuelve a preguntar):
+        // solo una pregunta de control cada 2 minutos
+        if (!m_lastRefresh.isValid() || m_lastRefresh.elapsed() > 120000)
+            refresh();
+        return;
+    }
+    // Sin eventos todavía (o se cortaron): se pregunta como siempre y se reintenta escucharlos cada 10 s
+    if (!m_events && (!m_lastTry.isValid() || m_lastTry.elapsed() > 10000))
+        startEvents();
+    refresh();
+}
+
+void Docker::startEvents()
+{
+    m_lastTry.start();
+    m_eventsBuf.clear();
+    auto *s = new QLocalSocket(this);
+    m_events = s;
+    connect(s, &QLocalSocket::connected, this, [s] {
+        // Solo los de contenedores: crear, iniciar, detener, borrar, morir, pausar…
+        s->write("GET /events?filters=%7B%22type%22%3A%5B%22container%22%5D%7D HTTP/1.1\r\nHost: docker\r\n"
+                 "User-Agent: ServiPanel\r\n\r\n");
+    });
+    connect(s, &QLocalSocket::readyRead, this, [this, s] {
+        const QByteArray data = s->readAll();
+        if (!m_eventsUp) {
+            m_eventsBuf += data;
+            const qsizetype end = m_eventsBuf.indexOf("\r\n\r\n");
+            if (end < 0)
+                return;
+            if (!m_eventsBuf.startsWith("HTTP/1.1 200") && !m_eventsBuf.startsWith("HTTP/1.0 200")) {
+                stopEvents();                       // esta versión no tiene eventos: se sigue preguntando
+                return;
+            }
+            m_eventsUp = true;
+            const bool more = m_eventsBuf.size() > end + 4;
+            m_eventsBuf.clear();
+            refresh();                              // desde ahora, la lista solo se pide cuando algo cambia
+            if (!more)
+                return;
+        }
+        m_debounce->start();
+    });
+    auto down = [this, s] {
+        if (m_events != s)
+            return;
+        m_eventsUp = false;
+        m_events = nullptr;
+        s->deleteLater();
+    };
+    connect(s, &QLocalSocket::disconnected, this, down);
+    connect(s, &QLocalSocket::errorOccurred, this, down);
+    s->connectToServer(m_socket);
+}
+
+void Docker::stopEvents()
+{
+    m_eventsUp = false;
+    if (QLocalSocket *s = m_events.data()) {
+        m_events = nullptr;
+        s->disconnect(this);
+        s->abort();
+        s->deleteLater();
+    }
+}
+
+QString Docker::contextSocket()
+{
+    QString dir = qEnvironmentVariable("DOCKER_CONFIG");
+    if (dir.isEmpty())
+        dir = QDir::homePath() + QStringLiteral("/.docker");
+    QString name = qEnvironmentVariable("DOCKER_CONTEXT");
+    if (name.isEmpty()) {
+        QFile cfg(dir + QStringLiteral("/config.json"));
+        if (cfg.open(QIODevice::ReadOnly))
+            name = QJsonDocument::fromJson(cfg.readAll()).object().value(QLatin1String("currentContext")).toString();
+    }
+    if (name.isEmpty() || name == QLatin1String("default"))
+        return {};
+    // Como el comando docker: contexts/meta/<sha256 del nombre>/meta.json
+    const QString hash = QString::fromLatin1(QCryptographicHash::hash(name.toUtf8(), QCryptographicHash::Sha256).toHex());
+    QFile meta(dir + QStringLiteral("/contexts/meta/") + hash + QStringLiteral("/meta.json"));
+    if (!meta.open(QIODevice::ReadOnly))
+        return {};
+    const QString host = QJsonDocument::fromJson(meta.readAll()).object().value(QLatin1String("Endpoints")).toObject()
+                             .value(QLatin1String("docker")).toObject().value(QLatin1String("Host")).toString();
+    return host.startsWith(QLatin1String("unix://")) ? host.mid(7) : QString();
+}
+
+QString Docker::engineName() const
+{
+    if (m_socket.contains(QLatin1String("/.docker/desktop/")))
+        return QStringLiteral("Docker Desktop");
+    if (m_socket.contains(QLatin1String("podman")))
+        return QStringLiteral("Podman");
+    const QString run = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    if (!run.isEmpty() && m_socket.startsWith(run))
+        return T("Docker sin root");
+    return QStringLiteral("Docker");
 }
 
 QString Docker::findSocket()
@@ -229,6 +345,9 @@ QString Docker::findSocket()
     const QString host = qEnvironmentVariable("DOCKER_HOST");
     if (host.startsWith(QLatin1String("unix://")))
         return host.mid(7);
+    const QString context = contextSocket();
+    if (!context.isEmpty())
+        return context;
     const QString run = qEnvironmentVariable("XDG_RUNTIME_DIR");
     const QStringList candidates = {QStringLiteral("/var/run/docker.sock"), QStringLiteral("/run/docker.sock"),
                                     run.isEmpty() ? QString() : run + QStringLiteral("/docker.sock"),
@@ -245,10 +364,16 @@ void Docker::setDockerRunning(bool running)
     // Solo importa para el Docker del sistema; el de tu usuario (sin root) o Podman no dependen de docker.service
     const bool system = m_socket == QLatin1String("/var/run/docker.sock") || m_socket == QLatin1String("/run/docker.sock");
     m_dockerRunning = running || !system || m_demo;
+    if (!m_dockerRunning)
+        stopEvents();
 }
 
 QString Docker::statusText() const
 {
+    // Docker Desktop: es un programa que se abre (no un servicio del sistema)
+    if (engineName() == QLatin1String("Docker Desktop")
+        && (m_status == Status::NoSocket || m_status == Status::Stopped))
+        return T("Docker Desktop no está abierto. Ábrelo para ver tus contenedores.");
     switch (m_status) {
     case Status::NoSocket:
         return T("No encontré Docker funcionando en esta PC.");
@@ -331,6 +456,8 @@ void Docker::refresh()
     if (m_inflight)
         return;
     m_inflight = true;
+    m_lastRefresh.start();
+    ++m_requests;
     request("GET", QStringLiteral("/containers/json?all=1"),
             [this](int status, const QByteArray &body, const QHash<QByteArray, QByteArray> &, const QString &error) {
         m_inflight = false;

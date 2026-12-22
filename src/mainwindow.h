@@ -100,7 +100,7 @@ private:
     Docker *m_docker = nullptr;
     QWidget *m_containersBox = nullptr;
     QVBoxLayout *m_containerList = nullptr;
-    QLabel *m_containersNote = nullptr;
+    QLabel *m_containersNote = nullptr, *m_containersTitle = nullptr;
     QCheckBox *m_showStopped = nullptr;
     QList<ContainerRow> m_rows;
     QStringList m_rowIds;

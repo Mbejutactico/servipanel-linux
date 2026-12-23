@@ -404,12 +404,15 @@ QString SitesDialog::apply(const QList<Site> &sites)
         }
         Sites::save(sites);
         QString msg = sites.isEmpty() ? T("Listo: se quitaron los sitios.") : T("Listo: los sitios están configurados.");
-        if (trustNow) {
+        if (!sites.isEmpty()) {
+            // Siempre, no solo la primera vez: puede haber un navegador nuevo desde entonces
             QString e;
-            const int n = Sites::addToBrowsers(&e);
-            if (n < 0 && !Sites::browserDatabases().isEmpty())
+            int added = 0;
+            const int n = Sites::addToBrowsers(&e, &added);
+            if (trustNow && n < 0 && !Sites::browserDatabases().isEmpty())
                 msg += QLatin1Char(' ') + T("Para que Firefox y Chrome confíen en el certificado, instala certutil (paquete nss) y vuelve a tocar «Confiar…».");
-            msg += QLatin1Char(' ') + T("Si el navegador estaba abierto, ciérralo y ábrelo.");
+            if (trustNow || added > 0)
+                msg += QLatin1Char(' ') + T("Si el navegador estaba abierto, ciérralo y ábrelo.");
         }
         m_status->setText(msg);
         m_backend->refresh(kUnit);

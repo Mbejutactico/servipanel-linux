@@ -53,7 +53,9 @@ bool caTrustedBySystem();
 QString anchorName();               // "servipanel-USUARIO.crt"
 // Bases de certificados de los navegadores (Firefox, Chrome/Chromium) y agregar la autoridad ahí
 QStringList browserDatabases();
-int addToBrowsers(QString *error);  // cuántas se actualizaron; -1 si falta certutil
+// Cuántas confían en la autoridad al terminar; -1 si falta certutil. A las que ya confiaban no las toca:
+// *added dice a cuántas hubo que agregársela.
+int addToBrowsers(QString *error, int *added = nullptr);
 
 // Programas
 QString caddy();     // vacío si no está instalado

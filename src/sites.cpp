@@ -301,6 +301,12 @@ bool caTrustedBySystem()
     return false;
 }
 
+static QString xdgDir(const char *variable, const QString &fallback)
+{
+    const QString d = qEnvironmentVariable(variable);
+    return d.startsWith(QLatin1Char('/')) ? d : QDir::homePath() + fallback;
+}
+
 QStringList browserDatabases()
 {
     const QString home = QDir::homePath();
@@ -309,11 +315,16 @@ QStringList browserDatabases()
         if (QFileInfo::exists(dir + QStringLiteral("/cert9.db")) && !dbs.contains(dir))
             dbs << dir;
     };
-    addIf(home + QStringLiteral("/.pki/nssdb"));                                       // Chrome y Chromium
+    // Chrome y Chromium: el lugar de siempre, y el que usan desde la versión 146 si ese no existe
+    addIf(home + QStringLiteral("/.pki/nssdb"));
+    addIf(xdgDir("XDG_DATA_HOME", QStringLiteral("/.local/share")) + QStringLiteral("/pki/nssdb"));
     addIf(home + QStringLiteral("/snap/chromium/current/.pki/nssdb"));
-    for (const QString &base : {home + QStringLiteral("/.mozilla/firefox"),            // Firefox
+    // Firefox: el lugar de siempre, y el que usan las instalaciones nuevas desde la versión 147
+    for (const QString &base : {home + QStringLiteral("/.mozilla/firefox"),
+                                xdgDir("XDG_CONFIG_HOME", QStringLiteral("/.config")) + QStringLiteral("/mozilla/firefox"),
                                 home + QStringLiteral("/snap/firefox/common/.mozilla/firefox"),
-                                home + QStringLiteral("/.var/app/org.mozilla.firefox/.mozilla/firefox")}) {
+                                home + QStringLiteral("/.var/app/org.mozilla.firefox/.mozilla/firefox"),
+                                home + QStringLiteral("/.var/app/org.mozilla.firefox/config/mozilla/firefox")}) {
         const QStringList profiles = QDir(base).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
         for (const QString &p : profiles)
             addIf(base + QLatin1Char('/') + p);
@@ -321,22 +332,51 @@ QStringList browserDatabases()
     return dbs;
 }
 
-int addToBrowsers(QString *error)
+// Lo que hay entre BEGIN y END, sin saltos de línea: así se comparan dos certificados
+static QByteArray pemBody(const QByteArray &pem)
 {
+    static const QByteArray begin("-----BEGIN CERTIFICATE-----"), end("-----END CERTIFICATE-----");
+    const qsizetype a = pem.indexOf(begin), b = pem.indexOf(end, a < 0 ? 0 : a);
+    if (a < 0 || b < 0)
+        return {};
+    QByteArray body = pem.mid(a + begin.size(), b - a - begin.size()).simplified();
+    return body.replace(' ', "");
+}
+
+int addToBrowsers(QString *error, int *added)
+{
+    if (added)
+        *added = 0;
     QString certutil = qEnvironmentVariable("SERVIPANEL_CERTUTIL");
     if (certutil.isEmpty())
         certutil = QStandardPaths::findExecutable(QStringLiteral("certutil"));
     if (certutil.isEmpty())
         return -1;
+    QFile ca(caCert());
+    const QByteArray mine = ca.open(QIODevice::ReadOnly) ? pemBody(ca.readAll()) : QByteArray();
+    if (mine.isEmpty())
+        return 0;
     const QString nick = QStringLiteral("ServiPanel CA (%1)").arg(userName());
     int done = 0;
     const QStringList dbs = browserDatabases();
     for (const QString &db : dbs) {
         const QString d = QStringLiteral("sql:") + db;
-        run(certutil, {QStringLiteral("-d"), d, QStringLiteral("-D"), QStringLiteral("-n"), nick}, nullptr);   // la anterior, si había
+        QString current;
+        if (run(certutil, {QStringLiteral("-d"), d, QStringLiteral("-L"), QStringLiteral("-n"), nick, QStringLiteral("-a")}, nullptr, &current)
+            && pemBody(current.toLatin1()) == mine) {
+            ++done;                                       // ya la tiene
+            continue;
+        }
+        // Las anteriores, si había (de una autoridad que se volvió a crear)
+        for (int i = 0; i < 5; ++i)
+            if (!run(certutil, {QStringLiteral("-d"), d, QStringLiteral("-D"), QStringLiteral("-n"), nick}, nullptr))
+                break;
         if (run(certutil, {QStringLiteral("-d"), d, QStringLiteral("-A"), QStringLiteral("-t"), QStringLiteral("C,,"),
-                           QStringLiteral("-n"), nick, QStringLiteral("-i"), caCert()}, error))
+                           QStringLiteral("-n"), nick, QStringLiteral("-i"), caCert()}, error)) {
             ++done;
+            if (added)
+                ++*added;
+        }
     }
     return done;
 }

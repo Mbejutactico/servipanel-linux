@@ -339,8 +339,8 @@ int runCli(const QStringList &argsIn)
                 return 1;
             }
             Sites::save(sites);
-            if (trustNow)
-                Sites::addToBrowsers(&error);
+            if (!sites.isEmpty())
+                Sites::addToBrowsers(&error);              // también a un navegador instalado después
             for (const Site &x : std::as_const(sites))
                 out() << "  " << x.url() << "  " << Sites::describe(x) << "\n";
             return 0;

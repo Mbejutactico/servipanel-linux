@@ -56,7 +56,7 @@ ServiPanel habla con la **API de Docker** por su socket (no usa el comando `dock
 - **Caddy 2.6 o más nuevo** (Ubuntu 24.04 trae 2.6; Arch, la versión actual). Probado en el CI con Caddy, systemd y PHP de verdad.
 - **php-fpm** solo para los sitios con PHP. Se usa el de la distro (`php-fpm` en Arch, `php-fpm8.3` en Ubuntu…), con un grupo propio que corre con tu usuario.
 - **Certificados del sistema:** Arch (`/etc/ca-certificates/trust-source/anchors` + `update-ca-trust`), Fedora (`/etc/pki/ca-trust/source/anchors`), Debian/Ubuntu (`/usr/local/share/ca-certificates` + `update-ca-certificates`) y openSUSE (`/usr/share/pki/trust/anchors`). En Arch y Fedora, Firefox y Chromium usan esos certificados.
-- **Navegadores:** si está `certutil` (paquete `nss` o `libnss3-tools`), la autoridad también se agrega a Chrome/Chromium (`~/.pki/nssdb`) y a cada perfil de Firefox, también el de Snap y el de Flatpak. Chrome en Flatpak usa sus propios certificados.
+- **Navegadores:** si está `certutil` (paquete `nss` o `libnss3-tools`), la autoridad también se agrega a Chrome/Chromium (`~/.pki/nssdb`, o `~/.local/share/pki/nssdb` desde la versión 146) y a cada perfil de Firefox (`~/.mozilla/firefox`, o `~/.config/mozilla/firefox` desde la 147), también el de Snap y el de Flatpak. Se revisa cada vez que cambias los sitios, así que sirve para un navegador instalado después. Chrome en Flatpak usa sus propios certificados.
 - **Nombres:** van a `/etc/hosts`, que respetan todos los navegadores y programas.
 - El puerto **443** tiene que estar libre. Apache o Nginx con HTTPS, o el Caddy del paquete encendido, lo ocupan: ServiPanel avisa al guardar un sitio y la tarjeta muestra el motivo si no inicia.
 

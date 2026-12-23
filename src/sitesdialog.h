@@ -27,6 +27,7 @@ Q_SIGNALS:
 
 private:
     void editSite(const QString &name);
+    void updateRows();       // si el servidor de cada sitio responde (sin volver a armar la lista)
     // Aplica la lista: certificados (con tu usuario) y después el ayudante de administrador
     QString apply(const QList<Site> &sites);
     void runHelper(const QStringList &args, const QString &waiting, std::function<void(bool ok, const QString &output)> done);
@@ -37,6 +38,7 @@ private:
     QVBoxLayout *m_list = nullptr;
     QProcess *m_proc = nullptr;
     QList<Site> m_shown;                // lo que se está mostrando: la lista se redibuja solo si cambia
+    QList<QPair<QLabel *, QLabel *>> m_rows;      // nombre y descripción de cada sitio de m_shown
     bool m_shownWorking = false;
     bool m_drawn = false;
 };

@@ -132,6 +132,22 @@ QString describe(const Site &s)
     return T("→ carpeta %1").arg(s.target);
 }
 
+bool serverDown(const Site &s, const QSet<int> &listening)
+{
+    return s.kind == QLatin1String("puerto") && !listening.contains(s.target.toInt());
+}
+
+QString describe(const Site &s, const QSet<int> &listening)
+{
+    return serverDown(s, listening) ? T("%1 · nada responde ahí").arg(describe(s)) : describe(s);
+}
+
+QString downNotice(const Site &s, const QSet<int> &listening)
+{
+    return serverDown(s, listening)
+        ? T("Nada responde en el puerto %1: enciende tu servidor para ver %2.").arg(s.target, s.url()) : QString();
+}
+
 // ------------------------------------------------------------------ certificados
 
 QString dataDir()

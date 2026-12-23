@@ -649,6 +649,21 @@ private Q_SLOTS:
             qunsetenv(v);
     }
 
+    void sitioConElServidorApagado()
+    {
+        const Site app{QStringLiteral("app.test"), QStringLiteral("puerto"), QStringLiteral("8081")};
+        const Site web{QStringLiteral("web.test"), QStringLiteral("carpeta"), QStringLiteral("/srv/web")};
+        QVERIFY(Sites::serverDown(app, {}));
+        QVERIFY(Sites::serverDown(app, {443, 8080}));
+        QVERIFY(!Sites::serverDown(app, {443, 8081}));
+        QVERIFY(!Sites::serverDown(web, {}));                    // una carpeta no depende de otro servidor
+        QCOMPARE(Sites::describe(app, {8081}), Sites::describe(app));
+        QCOMPARE(Sites::describe(app, {}), QStringLiteral("→ puerto 8081 · nada responde ahí"));
+        QCOMPARE(Sites::describe(web, {}), Sites::describe(web));
+        QCOMPARE(Sites::downNotice(app, {8081}), QString());
+        QCOMPARE(Sites::downNotice(app, {}), QStringLiteral("Nada responde en el puerto 8081: enciende tu servidor para ver https://app.test."));
+    }
+
     void certificadoEnLosNavegadores()
     {
         const QByteArray homeBefore = qgetenv("HOME"), configBefore = qgetenv("XDG_CONFIG_HOME");

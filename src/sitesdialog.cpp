@@ -158,11 +158,14 @@ void SitesDialog::refresh()
     m_installCaddy->setEnabled(!working);
     m_trustBtn->setEnabled(!working);
     // El estado del servicio llega cada segundo y medio: la lista solo se redibuja si cambió algo
-    if (m_drawn && sites == m_shown && working == m_shownWorking)
+    if (m_drawn && sites == m_shown && working == m_shownWorking) {
+        updateRows();
         return;
+    }
     m_drawn = true;
     m_shown = sites;
     m_shownWorking = working;
+    m_rows.clear();
     while (QLayoutItem *it = m_list->takeAt(0)) {
         if (it->widget())
             it->widget()->deleteLater();
@@ -180,16 +183,15 @@ void SitesDialog::refresh()
         auto *names = new QVBoxLayout;
         names->setSpacing(0);
         auto *name = new QLabel(QStringLiteral("<b>%1</b>").arg(s.url().toHtmlEscaped()));
-        name->setAccessibleName(QStringLiteral("%1 %2").arg(s.name, Sites::describe(s)));
         name->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        auto *what = new QLabel(Sites::describe(s));
+        auto *what = new QLabel;
         what->setTextFormat(Qt::PlainText);
         what->setObjectName(QStringLiteral("dim"));
-        what->setToolTip(Sites::describe(s));
         what->setMinimumWidth(80);
         what->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);   // una ruta larga no ensancha la ventana
         names->addWidget(name);
         names->addWidget(what);
+        m_rows << qMakePair(name, what);
         h->addLayout(names, 1);
         auto *open = new QPushButton(T("Abrir"));
         open->setObjectName(QStringLiteral("small"));
@@ -217,6 +219,24 @@ void SitesDialog::refresh()
             h->addWidget(b);
         }
         m_list->addWidget(row);
+    }
+    updateRows();
+}
+
+void SitesDialog::updateRows()
+{
+    if (m_rows.isEmpty())
+        return;
+    const QSet<int> listening = m_backend->listeningPorts();
+    for (int i = 0; i < m_rows.size() && i < m_shown.size(); ++i) {
+        const Site &s = m_shown.at(i);
+        const QString text = Sites::describe(s, listening);
+        QLabel *what = m_rows.at(i).second;
+        if (what->text() == text)
+            continue;
+        what->setText(text);
+        what->setToolTip(Sites::serverDown(s, listening) ? Sites::downNotice(s, listening) : text);
+        m_rows.at(i).first->setAccessibleName(QStringLiteral("%1 %2").arg(s.name, text));
     }
 }
 
@@ -402,6 +422,7 @@ QString SitesDialog::apply(const QList<Site> &sites)
             refresh();
             return;
         }
+        const QList<Site> before = Sites::load();
         Sites::save(sites);
         QString msg = sites.isEmpty() ? T("Listo: se quitaron los sitios.") : T("Listo: los sitios están configurados.");
         if (!sites.isEmpty()) {
@@ -413,6 +434,11 @@ QString SitesDialog::apply(const QList<Site> &sites)
                 msg += QLatin1Char(' ') + T("Para que Firefox y Chrome confíen en el certificado, instala certutil (paquete nss) y vuelve a tocar «Confiar…».");
             if (trustNow || added > 0)
                 msg += QLatin1Char(' ') + T("Si el navegador estaba abierto, ciérralo y ábrelo.");
+            // Los que se agregaron o cambiaron recién y apuntan a un servidor apagado
+            const QSet<int> listening = m_backend->listeningPorts();
+            for (const Site &s : sites)
+                if (!before.contains(s) && Sites::serverDown(s, listening))
+                    msg += QLatin1Char('\n') + Sites::downNotice(s, listening);
         }
         m_status->setText(msg);
         m_backend->refresh(kUnit);

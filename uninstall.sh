@@ -42,6 +42,16 @@ if [[ $TIENE_SITIOS -eq 1 ]]; then
   fi
 fi
 
+# …y la autoridad de los navegadores (Chrome, Chromium y cada perfil de Firefox), donde la agregó la app
+if command -v certutil >/dev/null; then
+  for db in "$HOME/.pki/nssdb" "${XDG_DATA_HOME:-$HOME/.local/share}/pki/nssdb" "$HOME/snap/chromium/current/.pki/nssdb" \
+            "$HOME"/.mozilla/firefox/* "${XDG_CONFIG_HOME:-$HOME/.config}"/mozilla/firefox/* "$HOME"/snap/firefox/common/.mozilla/firefox/* \
+            "$HOME"/.var/app/org.mozilla.firefox/.mozilla/firefox/* "$HOME"/.var/app/org.mozilla.firefox/config/mozilla/firefox/*; do
+    [[ -f "$db/cert9.db" ]] || continue
+    certutil -d "sql:$db" -D -n "ServiPanel CA ($(id -un))" >/dev/null 2>&1 && info "Quité el certificado de desarrollo de $db"
+  done
+fi
+
 rm -f  "$HOME/.local/bin/servipanel"
 rm -f  "$HOME/.local/share/applications/servipanel.desktop"
 rm -f  "$HOME/.local/share/icons/hicolor/scalable/apps/servipanel.svg"

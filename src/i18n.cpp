@@ -300,6 +300,8 @@ const QHash<QString, QString> &english()
         {QStringLiteral("Puerto de tu PC → puerto dentro del contenedor"), QStringLiteral("Port on your PC → port inside the container")},
         {QStringLiteral("contenedor %1"), QStringLiteral("container %1")},
         {QStringLiteral("→ puerto %1"), QStringLiteral("→ port %1")},
+        {QStringLiteral("%1 · nada responde ahí"), QStringLiteral("%1 · nothing is responding there")},
+        {QStringLiteral("Nada responde en el puerto %1: enciende tu servidor para ver %2."), QStringLiteral("Nothing is responding on port %1: start your server to see %2.")},
         {QStringLiteral("→ carpeta %1 (con PHP)"), QStringLiteral("→ folder %1 (with PHP)")},
         {QStringLiteral("→ carpeta %1"), QStringLiteral("→ folder %1")},
         {QStringLiteral("No encontré %1."), QStringLiteral("Couldn't find %1.")},

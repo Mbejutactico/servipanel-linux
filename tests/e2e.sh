@@ -57,6 +57,7 @@ python3 -m http.server 18085 --bind 127.0.0.1 --directory "$TMP" >/dev/null 2>&1
 printf '<?php echo "php-ok ", get_current_user(), " ", posix_getpwuid(posix_geteuid())["name"];\n' > "$WEB/index.php"
 echo "hola estático" > "$WEB/hola.txt"
 expect "sites add con un puerto"                      0 'https://prueba.test +→ puerto 18085'  -- "$BIN" sites add prueba 18085
+expect "sites: con el servidor encendido no avisa nada" 0 'puerto 18085($|[^ ])'               -- "$BIN" sites
 systemctl is-active --quiet servipanel-sitios.service && ok "el servicio de los sitios está activo" || fail "el servicio de los sitios no está activo"
 PID="$(systemctl show -p MainPID --value servipanel-sitios.service)"
 [[ "$(ps -o user= -p "$PID")" == "$(id -un)" ]] && ok "Caddy corre con el usuario, no con root" || fail "Caddy no corre con el usuario: $(ps -o user= -p "$PID")"
@@ -64,6 +65,15 @@ getent ahostsv4 prueba.test | grep -q 127.0.0.1 && ok "prueba.test apunta a esta
 [[ -f "/usr/local/share/ca-certificates/servipanel-$(id -un).crt" ]] && ok "la autoridad está en los certificados del sistema" || fail "la autoridad no está en el sistema"
 # Sin --cacert: el sistema ya confía en la autoridad de ServiPanel
 expect "https://prueba.test responde, con certificado de confianza" 0 'web|data|config' -- curl -fsS --noproxy '*' https://prueba.test/
+kill "$APP"; wait "$APP" 2>/dev/null
+expect "servidor apagado: el navegador recibe una explicación" 0 'no responde en el puerto 18085.*502$' -- curl -sS --noproxy '*' -w '%{http_code}' https://prueba.test/
+expect "servidor apagado: sites lo dice"              0 'puerto 18085 · nada responde ahí'     -- "$BIN" sites
+expect "sites add con el servidor apagado: queda listo y avisa" 0 'Nada responde en el puerto 18086: enciende tu servidor para ver https://apagado.test' -- "$BIN" sites add apagado 18086
+expect "sites remove (apagado)"                       0 'prueba.test'                          -- "$BIN" sites remove apagado
+python3 -m http.server 18085 --bind 127.0.0.1 --directory "$TMP" >/dev/null 2>&1 & APP=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do curl -fsS --noproxy '*' -o /dev/null https://prueba.test/ 2>/dev/null && break; sleep 0.5; done
+expect "servidor encendido otra vez: el sitio vuelve solo" 0 'web|data|config'                 -- curl -fsS --noproxy '*' https://prueba.test/
+expect "un error de tu app pasa sin cambios"          0 'File not found.*404$'                 -- curl -sS --noproxy '*' -w '%{http_code}' https://prueba.test/no-existe
 expect "sites add con PHP"                            0 'https://php-prueba.test +→ carpeta .* \(con PHP\)' -- "$BIN" sites add php-prueba "$WEB" --php
 expect "PHP funciona y corre con el usuario"          0 "php-ok $(id -un) $(id -un)"          -- curl -fsS --noproxy '*' https://php-prueba.test/
 expect "archivos estáticos de la carpeta"             0 'hola estático'                        -- curl -fsS --noproxy '*' https://php-prueba.test/hola.txt

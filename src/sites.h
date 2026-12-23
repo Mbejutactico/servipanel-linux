@@ -9,6 +9,7 @@
 // Lo que necesita administrador lo hace data/servipanel-root.sh con pkexec, validando todo de nuevo.
 #pragma once
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 
@@ -36,6 +37,12 @@ QStringList helperArgs(const QList<Site> &sites);
 QStringList prepareApply(const QList<Site> &sites, bool *trustNow, QString *error);
 // Descripción para la persona: "→ puerto 3000", "→ /home/ana/web (PHP)"
 QString describe(const Site &s);
+// ¿El sitio apunta a un puerto donde no hay nada escuchando? (listening: puertos en uso de tu PC)
+bool serverDown(const Site &s, const QSet<int> &listening);
+// Lo mismo que describe(), y avisa si el servidor está apagado: "→ puerto 3000 · nada responde ahí"
+QString describe(const Site &s, const QSet<int> &listening);
+// El aviso al agregarlo o cambiarlo; vacío si no hace falta
+QString downNotice(const Site &s, const QSet<int> &listening);
 
 // Carpeta de datos: ~/.local/share/servipanel/sitios (certificados y datos de Caddy)
 QString dataDir();
@@ -53,7 +60,9 @@ bool caTrustedBySystem();
 QString anchorName();               // "servipanel-USUARIO.crt"
 // Bases de certificados de los navegadores (Firefox, Chrome/Chromium) y agregar la autoridad ahí
 QStringList browserDatabases();
-int addToBrowsers(QString *error);  // cuántas se actualizaron; -1 si falta certutil
+// Cuántas confían en la autoridad al terminar; -1 si falta certutil. A las que ya confiaban no las toca:
+// *added dice a cuántas hubo que agregársela.
+int addToBrowsers(QString *error, int *added = nullptr);
 
 // Programas
 QString caddy();     // vacío si no está instalado

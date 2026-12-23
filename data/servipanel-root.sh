@@ -119,6 +119,24 @@ quitar_sitios() {
   echo "LISTO"
 }
 
+# Si tu servidor está apagado, Caddy responde 502 con una página vacía: acá se explica qué pasa.
+# Solo cuando no se pudo hablar con él: los errores que responde tu app pasan sin cambios.
+# Sin llaves en el HTML (Caddy las toma como variables) y con «expression», que entiende desde la 2.6.
+pagina_apagado() {   # nombre, puerto (los dos ya validados)
+  local p='<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+  p+='<meta name="color-scheme" content="light dark">'
+  p+="<title>$1: tu servidor no responde</title></head>"
+  p+='<body style="font:17px/1.5 system-ui,sans-serif;max-width:36em;margin:12vh auto;padding:0 1.2em">'
+  p+="<h1 style=\"font-size:1.5em\">Tu servidor no responde en el puerto $2</h1>"
+  p+="<p>El sitio <b>$1</b> está bien configurado, pero no pude conectarme con tu servidor. Casi siempre es porque está apagado: enciéndelo y recarga esta página.</p>"
+  p+="<p>Si ya está encendido, revisa que use el puerto $2 y que ese puerto sea HTTP, no HTTPS.</p>"
+  p+="<p lang=\"en\" style=\"opacity:.75\">Your server isn't responding on port $2. It's probably stopped: start it and reload this page.</p>"
+  p+='<p style="opacity:.6;font-size:.85em">ServiPanel · error 502</p></body></html>'
+  printf '\thandle_errors {\n\t\t@apagado expression `{http.error.status_code} == 502`\n\t\thandle @apagado {\n'
+  printf '\t\t\theader Content-Type "text/html; charset=utf-8"\n\t\t\theader Cache-Control no-store\n'
+  printf '\t\t\trespond `%s` 502\n\t\t}\n\t}' "$p"
+}
+
 sitios() {
   local u carpeta casa grupo caddy php="" usa_php=0 par nombre resto tipo destino real
   u="$(usuario_pedido)"
@@ -161,6 +179,7 @@ sitios() {
         [[ "$destino" =~ ^[0-9]{1,5}$ && "$destino" -ge 1 && "$destino" -le 65535 ]] || fallo "Puerto no válido para $nombre: $destino"
         [[ "$destino" != 443 ]] || fallo "$nombre no puede apuntar al puerto 443: es el de los sitios."
         bloques+="	reverse_proxy localhost:$destino"$'\n'
+        bloques+="$(pagina_apagado "$nombre" "$destino")"$'\n'
         ;;
       carpeta|php)
         ruta_segura "$destino" || fallo "La carpeta de $nombre tiene caracteres no permitidos: $destino"

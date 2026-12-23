@@ -362,6 +362,23 @@ private Q_SLOTS:
         backend->refresh(QStringLiteral("servipanel-sitios.service"));
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QVERIFY(open);
+        // En el 8081 no hay nada encendido: lo dice al agregarlo y en la lista, y se borra solo al encenderlo
+        QVERIFY2(d->lastMessage().contains(QLatin1String("Nada responde en el puerto 8081")), qPrintable(d->lastMessage()));
+        auto rowSays = [d](const QString &text) {
+            for (QLabel *l : d->findChildren<QLabel *>())
+                if (l->text() == text)
+                    return true;
+            return false;
+        };
+        QVERIFY(rowSays(QStringLiteral("→ puerto 8081 · nada responde ahí")));
+        backend->busy.insert(8081);
+        backend->refresh(QStringLiteral("servipanel-sitios.service"));
+        QTRY_VERIFY(rowSays(QStringLiteral("→ puerto 8081")));
+        backend->busy.remove(8081);
+        backend->refresh(QStringLiteral("servipanel-sitios.service"));
+        QTRY_VERIFY(rowSays(QStringLiteral("→ puerto 8081 · nada responde ahí")));
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(open);                                                      // y sin volver a armar la lista
         // Nombre repetido: ni se intenta
         QVERIFY(!d->addSite({QStringLiteral("tienda.test"), QStringLiteral("puerto"), QStringLiteral("9000")}).isEmpty());
         // Sugerencias de puertos: los servicios y los contenedores

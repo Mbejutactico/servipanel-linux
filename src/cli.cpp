@@ -339,10 +339,14 @@ int runCli(const QStringList &argsIn)
                 return 1;
             }
             Sites::save(sites);
-            if (trustNow)
-                Sites::addToBrowsers(&error);
+            if (!sites.isEmpty())
+                Sites::addToBrowsers(&error);              // también a un navegador instalado después
+            const QSet<int> listening = b->listeningPorts();
             for (const Site &x : std::as_const(sites))
-                out() << "  " << x.url() << "  " << Sites::describe(x) << "\n";
+                out() << "  " << x.url() << "  " << Sites::describe(x, listening) << "\n";
+            for (const Site &x : std::as_const(sites))
+                if (x.name == name && Sites::serverDown(x, listening))
+                    out() << "\n" << Sites::downNotice(x, listening) << "\n";
             return 0;
         }
         if (!sub.isEmpty() && sub != QLatin1String("list")) {
@@ -355,8 +359,9 @@ int runCli(const QStringList &argsIn)
         }
         const ServiceState st = b->query(QStringLiteral("servipanel-sitios.service"));
         out() << T("Servicio de los sitios: %1").arg(st.exists ? stateText(st) : T("no creado")) << "\n";
+        const QSet<int> listening = b->listeningPorts();
         for (const Site &site : std::as_const(sites))
-            out() << "  " << site.url() << "  " << Sites::describe(site) << "\n";
+            out() << "  " << site.url() << "  " << Sites::describe(site, listening) << "\n";
         return 0;
     }
 

@@ -16,7 +16,9 @@
 #include <QLocalSocket>
 #include <QPointer>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimeZone>
 #include <QtTest>
@@ -645,6 +647,115 @@ private Q_SLOTS:
         QCOMPARE(Sites::prepareApply({}, &trust, &e), (QStringList{"sitios", Sites::dataDir()}));   // quitar todo
         for (const char *v : {"SERVIPANEL_ROOT", "SERVIPANEL_CADDY", "SERVIPANEL_PHP_FPM", "XDG_DATA_HOME"})
             qunsetenv(v);
+    }
+
+    void sitioConElServidorApagado()
+    {
+        const Site app{QStringLiteral("app.test"), QStringLiteral("puerto"), QStringLiteral("8081")};
+        const Site web{QStringLiteral("web.test"), QStringLiteral("carpeta"), QStringLiteral("/srv/web")};
+        QVERIFY(Sites::serverDown(app, {}));
+        QVERIFY(Sites::serverDown(app, {443, 8080}));
+        QVERIFY(!Sites::serverDown(app, {443, 8081}));
+        QVERIFY(!Sites::serverDown(web, {}));                    // una carpeta no depende de otro servidor
+        QCOMPARE(Sites::describe(app, {8081}), Sites::describe(app));
+        QCOMPARE(Sites::describe(app, {}), QStringLiteral("→ puerto 8081 · nada responde ahí"));
+        QCOMPARE(Sites::describe(web, {}), Sites::describe(web));
+        QCOMPARE(Sites::downNotice(app, {8081}), QString());
+        QCOMPARE(Sites::downNotice(app, {}), QStringLiteral("Nada responde en el puerto 8081: enciende tu servidor para ver https://app.test."));
+    }
+
+    void certificadoEnLosNavegadores()
+    {
+        const QByteArray homeBefore = qgetenv("HOME"), configBefore = qgetenv("XDG_CONFIG_HOME");
+        QTemporaryDir home;
+        qputenv("HOME", home.path().toLocal8Bit());
+        qunsetenv("XDG_CONFIG_HOME");
+        qunsetenv("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            qputenv("HOME", homeBefore);
+            if (!configBefore.isEmpty())
+                qputenv("XDG_CONFIG_HOME", configBefore);
+            qunsetenv("XDG_DATA_HOME");
+        });
+        QVERIFY(Sites::browserDatabases().isEmpty());
+
+        // Los lugares de siempre, y los nuevos de Chromium 146 y Firefox 147
+        const QStringList places = {".pki/nssdb", ".local/share/pki/nssdb", "snap/chromium/current/.pki/nssdb", ".mozilla/firefox/abc.default",
+                                    ".config/mozilla/firefox/xyz.default-release", "snap/firefox/common/.mozilla/firefox/s.default",
+                                    ".var/app/org.mozilla.firefox/.mozilla/firefox/f.default",
+                                    ".var/app/org.mozilla.firefox/config/mozilla/firefox/g.default"};
+        QStringList expected;
+        for (const QString &p : places) {
+            const QString dir = home.path() + QLatin1Char('/') + p;
+            QVERIFY(QDir().mkpath(dir));
+            QFile f(dir + QStringLiteral("/cert9.db"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            expected << dir;
+        }
+        QDir().mkpath(home.path() + QStringLiteral("/.config/mozilla/firefox/Crash Reports"));      // no es un perfil
+        QStringList found = Sites::browserDatabases();
+        found.sort();
+        expected.sort();
+        QCOMPARE(found, expected);
+        // Con las carpetas cambiadas por el usuario
+        QTemporaryDir other;
+        QVERIFY(QDir().mkpath(other.path() + QStringLiteral("/pki/nssdb")));
+        QFile f(other.path() + QStringLiteral("/pki/nssdb/cert9.db"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.close();
+        qputenv("XDG_DATA_HOME", other.path().toLocal8Bit());
+        QVERIFY(Sites::browserDatabases().contains(other.path() + QStringLiteral("/pki/nssdb")));
+        qunsetenv("XDG_DATA_HOME");
+        for (const QString &p : places)
+            QDir(home.path() + QLatin1Char('/') + p).removeRecursively();
+
+        // Con certutil de verdad
+        const QString certutil = QStandardPaths::findExecutable(QStringLiteral("certutil"));
+        if (certutil.isEmpty())
+            QSKIP("sin certutil");
+        const auto nss = [&](const QString &db, const QStringList &args) {
+            QProcess p;
+            p.setProcessChannelMode(QProcess::MergedChannels);
+            p.start(certutil, QStringList{QStringLiteral("-d"), QStringLiteral("sql:") + db} + args);
+            p.waitForFinished(20000);
+            return QString::fromUtf8(p.readAll());
+        };
+        const auto browser = [&](const char *p) {
+            const QString dir = home.path() + QLatin1Char('/') + QLatin1String(p);
+            QDir().mkpath(dir);
+            nss(dir, {QStringLiteral("-N"), QStringLiteral("--empty-password")});
+            return dir;
+        };
+        const QString nick = QStringLiteral("ServiPanel CA (%1)").arg(Sites::userName());
+        const QString chrome = browser(".local/share/pki/nssdb"), firefox = browser(".config/mozilla/firefox/xyz.default-release");
+        QString err;
+        int added = -1;
+        QCOMPARE(Sites::addToBrowsers(&err, &added), 0);                     // todavía no hay autoridad
+        QCOMPARE(added, 0);
+        QVERIFY2(Sites::ensureCA(&err), qPrintable(err));
+        QCOMPARE(Sites::addToBrowsers(&err, &added), 2);
+        QCOMPARE(added, 2);
+        for (const QString &db : {chrome, firefox})
+            QVERIFY(nss(db, {QStringLiteral("-L")}).contains(QRegularExpression(QRegularExpression::escape(nick) + QStringLiteral("\\s+C,,"))));
+        // La segunda vez no toca nada
+        QCOMPARE(Sites::addToBrowsers(&err, &added), 2);
+        QCOMPARE(added, 0);
+        // Un navegador instalado después
+        browser(".mozilla/firefox/nuevo.default");
+        QCOMPARE(Sites::addToBrowsers(&err, &added), 3);
+        QCOMPARE(added, 1);
+        // Autoridad nueva: reemplaza a la anterior, sin dejar la vieja
+        QFile::remove(Sites::caCert());
+        QFile::remove(Sites::caKey());
+        QVERIFY(Sites::ensureCA(&err));
+        QCOMPARE(Sites::addToBrowsers(&err, &added), 3);
+        QCOMPARE(added, 3);
+        QCOMPARE(nss(firefox, {QStringLiteral("-L")}).count(nick), 1);
+        QVERIFY(Sites::issueCert(QStringLiteral("app.test"), &err));
+        QVERIFY(nss(chrome, {QStringLiteral("-A"), QStringLiteral("-t"), QStringLiteral(",,"), QStringLiteral("-n"), QStringLiteral("sitio"),
+                             QStringLiteral("-i"), Sites::certFile(QStringLiteral("app.test"))}).isEmpty());
+        QVERIFY(nss(chrome, {QStringLiteral("-V"), QStringLiteral("-u"), QStringLiteral("V"), QStringLiteral("-n"), QStringLiteral("sitio")})
+                    .contains(QLatin1String("certificate is valid")));       // el navegador lo acepta
     }
 };
 
